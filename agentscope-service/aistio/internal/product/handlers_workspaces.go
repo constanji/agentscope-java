@@ -62,9 +62,11 @@ func (s *Server) registerWorkspaces(r gin.IRouter) {
 	r.DELETE(base+"/file", s.wsDeleteFile)
 
 	r.GET(base+"/skills", s.wsListSkills)
+	r.GET(base+"/skills/:name/download", s.wsDownloadSkill)
 	r.GET(base+"/skills/:name", s.wsGetSkill)
 	r.PUT(base+"/skills/:name", s.wsPutSkill)
 	r.DELETE(base+"/skills/:name", s.wsDeleteSkill)
+	r.POST(base+"/skills/import", s.wsImportSkill)
 	r.POST(base+"/skills/marketplace-install", s.wsMarketplaceInstall)
 
 	r.GET(base+"/subagents", s.wsListSubagents)
@@ -213,6 +215,28 @@ func (s *Server) bumpWorkspaceVersion(ctx context.Context, owner, id string) err
 		 WHERE owner_id=$2 AND workspace_id=$3`,
 		nowMillis(), owner, id)
 	return err
+}
+
+func (s *Server) ensureWorkspaceSkillRef(ctx context.Context, owner, id, name string) {
+	w, err := s.loadWorkspace(ctx, owner, id)
+	if err != nil {
+		return
+	}
+	skills := parseJSONRaw(deref(w.SkillsJSON))
+	arr, _ := skills.([]any)
+	for _, item := range arr {
+		if m, ok := item.(map[string]any); ok {
+			if n, _ := m["name"].(string); n == name {
+				_ = s.bumpWorkspaceVersion(ctx, owner, id)
+				return
+			}
+		}
+	}
+	arr = append(arr, gin.H{"type": "workspace", "name": name, "workspaceId": id})
+	_, _ = s.db.Pool.Exec(ctx,
+		`UPDATE workspaces SET skills_json=$1, head_version=head_version+1, updated_at=$2
+		 WHERE owner_id=$3 AND workspace_id=$4`,
+		mustJSON(arr), nowMillis(), owner, id)
 }
 
 func (s *Server) listWorkspaces(c *gin.Context) {
@@ -572,7 +596,8 @@ func (s *Server) wsGetSkill(c *gin.Context) {
 func (s *Server) wsListSkills(c *gin.Context) {
 	owner := currentUserID(c)
 	id := c.Param("id")
-	if _, err := s.loadWorkspace(c.Request.Context(), owner, id); err != nil {
+	w, err := s.loadWorkspace(c.Request.Context(), owner, id)
+	if err != nil {
 		writeErr(c, http.StatusNotFound, "workspace not found")
 		return
 	}
@@ -581,6 +606,7 @@ func (s *Server) wsListSkills(c *gin.Context) {
 		writeErr(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	fromWorkspace := marketplaceSkillNames(deref(w.SkillsJSON))
 	list := []gin.H{}
 	seen := map[string]bool{}
 	for path, content := range files {
@@ -594,15 +620,72 @@ func (s *Server) wsListSkills(c *gin.Context) {
 			continue
 		}
 		seen[name] = true
-		display, desc := parseSkillFrontmatter(content)
-		if display == "" {
-			display = name
-		}
-		list = append(list, gin.H{
-			"dirName": name, "name": display, "description": nullStr(desc), "origin": "custom",
-		})
+		list = append(list, skillLibraryListItem(name, content, files, fromWorkspace))
 	}
 	c.JSON(http.StatusOK, list)
+}
+
+func marketplaceSkillNames(skillsJSON string) map[string]bool {
+	out := map[string]bool{}
+	arr, ok := parseJSONRaw(skillsJSON).([]any)
+	if !ok {
+		return out
+	}
+	for _, raw := range arr {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		typ, _ := item["type"].(string)
+		if !strings.EqualFold(typ, "marketplace") {
+			continue
+		}
+		for _, key := range []string{"name", "id", "skillName"} {
+			if s, _ := item[key].(string); strings.TrimSpace(s) != "" {
+				out[strings.TrimSpace(s)] = true
+			}
+		}
+	}
+	return out
+}
+
+func skillLibraryListItem(name, markdown string, files map[string]string, marketplaceNames map[string]bool) gin.H {
+	display, desc := parseSkillFrontmatter(markdown)
+	if display == "" {
+		display = name
+	}
+	item := gin.H{
+		"dirName": name, "name": display, "description": nullStr(desc), "origin": "custom",
+	}
+	raw, ok := files["skills/"+name+"/.marketplace.json"]
+	if ok && strings.TrimSpace(raw) != "" {
+		if meta, ok := parseJSONRaw(raw).(map[string]any); ok {
+			orig, _ := meta["skillName"].(string)
+			if orig == "" {
+				orig = name
+			}
+			mpID, _ := meta["marketplaceId"].(string)
+			repoType, _ := meta["type"].(string)
+			item["origin"] = "marketplace"
+			item["marketplace"] = gin.H{
+				"repoType":      repoType,
+				"repoLocation":  "",
+				"originalName":  orig,
+				"installedAt":   "",
+				"marketplaceId": mpID,
+			}
+			item["installedFrom"] = gin.H{
+				"marketplaceId": mpID,
+				"skillName":     orig,
+			}
+			return item
+		}
+	}
+	if marketplaceNames[name] {
+		item["origin"] = "marketplace"
+		item["installedFrom"] = gin.H{"skillName": name}
+	}
+	return item
 }
 
 func (s *Server) wsPutSkill(c *gin.Context) {
@@ -639,28 +722,7 @@ func (s *Server) wsPutSkill(c *gin.Context) {
 		_ = s.putWorkspaceFile(c.Request.Context(), owner, scopeTypeWorkspace, id,
 			"skills/"+name+"/"+relClean, content, disk)
 	}
-	// Ensure skills_json includes this workspace skill ref.
-	w, _ := s.loadWorkspace(c.Request.Context(), owner, id)
-	skills := parseJSONRaw(deref(w.SkillsJSON))
-	arr, _ := skills.([]any)
-	found := false
-	for _, item := range arr {
-		if m, ok := item.(map[string]any); ok {
-			if n, _ := m["name"].(string); n == name {
-				found = true
-				break
-			}
-		}
-	}
-	if !found {
-		arr = append(arr, gin.H{"type": "workspace", "name": name, "workspaceId": id})
-		_, _ = s.db.Pool.Exec(c.Request.Context(),
-			`UPDATE workspaces SET skills_json=$1, head_version=head_version+1, updated_at=$2
-			 WHERE owner_id=$3 AND workspace_id=$4`,
-			mustJSON(arr), nowMillis(), owner, id)
-	} else {
-		_ = s.bumpWorkspaceVersion(c.Request.Context(), owner, id)
-	}
+	s.ensureWorkspaceSkillRef(c.Request.Context(), owner, id, name)
 	s.rematerializeLinkedAgents(c.Request.Context(), owner, id)
 	c.JSON(http.StatusOK, gin.H{"dirName": name, "name": name, "origin": "custom"})
 }

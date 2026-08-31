@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -54,7 +55,7 @@ func (s *Server) registerMarketplaces(r gin.IRouter) {
 }
 
 func (m marketplaceRow) toJSON() gin.H {
-	return gin.H{
+	out := gin.H{
 		"id":        m.MarketplaceID,
 		"name":      m.Name,
 		"type":      m.Type,
@@ -64,9 +65,18 @@ func (m marketplaceRow) toJSON() gin.H {
 		"createdAt": m.CreatedAt,
 		"updatedAt": m.UpdatedAt,
 	}
+	if m.Type == marketplaceTypeClawHub {
+		out["ownerType"] = "system"
+		out["visibility"] = "public"
+		out["scope"] = "public"
+	}
+	return out
 }
 
 func (s *Server) loadMarketplace(ctx context.Context, owner, id string) (marketplaceRow, error) {
+	if isBuiltinClawHub(id) {
+		return builtinClawHubMarketplace(), nil
+	}
 	var m marketplaceRow
 	err := s.db.Pool.QueryRow(ctx,
 		`SELECT owner_id, marketplace_id, name, type, config_json, enabled, created_at, updated_at
@@ -87,13 +97,16 @@ func (s *Server) listMarketplaces(c *gin.Context) {
 		return
 	}
 	defer rows.Close()
-	list := []gin.H{}
+	list := []gin.H{builtinClawHubMarketplace().toJSON()}
 	for rows.Next() {
 		var m marketplaceRow
 		if err := rows.Scan(&m.OwnerID, &m.MarketplaceID, &m.Name, &m.Type, &m.ConfigJSON,
 			&m.Enabled, &m.CreatedAt, &m.UpdatedAt); err != nil {
 			writeErr(c, http.StatusInternalServerError, err.Error())
 			return
+		}
+		if isBuiltinClawHub(m.MarketplaceID) {
+			continue
 		}
 		list = append(list, m.toJSON())
 	}
@@ -140,6 +153,10 @@ func (s *Server) getMarketplace(c *gin.Context) {
 }
 
 func (s *Server) deleteMarketplace(c *gin.Context) {
+	if isBuiltinClawHub(c.Param("id")) {
+		writeErr(c, http.StatusBadRequest, "cannot delete the built-in ClawHub registry")
+		return
+	}
 	owner := currentUserID(c)
 	_, err := s.db.Pool.Exec(c.Request.Context(),
 		`DELETE FROM marketplaces WHERE owner_id=$1 AND marketplace_id=$2`,
@@ -158,12 +175,15 @@ func (s *Server) browseMarketplaceSkills(c *gin.Context) {
 		writeErr(c, http.StatusNotFound, "marketplace not found")
 		return
 	}
-	skills, err := s.listMarketplaceSkillNames(c.Request.Context(), m)
+	skills, next, err := s.listMarketplaceSkillPage(c.Request.Context(), m, strings.TrimSpace(c.Query("q")), strings.TrimSpace(c.Query("cursor")), parseBrowseLimit(c.Query("limit")))
 	if err != nil {
 		writeErr(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, skills)
+	if skills == nil {
+		skills = []gin.H{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": skills, "nextCursor": next})
 }
 
 func (s *Server) wsMarketplaceInstall(c *gin.Context) {
@@ -208,6 +228,8 @@ func (s *Server) installMarketplaceSkill(ctx context.Context, owner, scopeType, 
 		return s.installGitMarketplaceSkill(ctx, owner, scopeType, scopeID, diskRoot, m, req.SkillName)
 	case "nacos":
 		return s.installNacosMarketplaceSkill(ctx, owner, scopeType, scopeID, diskRoot, m, req.SkillName)
+	case marketplaceTypeClawHub:
+		return s.installClawHubMarketplaceSkill(ctx, owner, scopeType, scopeID, diskRoot, req.SkillName)
 	default:
 		return fmt.Errorf("unsupported marketplace type: %s", m.Type)
 	}
@@ -221,13 +243,49 @@ func marketplaceConfigMap(m marketplaceRow) map[string]any {
 	return map[string]any{}
 }
 
-func (s *Server) listMarketplaceSkillNames(ctx context.Context, m marketplaceRow) ([]gin.H, error) {
+func parseBrowseLimit(raw string) int {
+	if strings.TrimSpace(raw) == "" {
+		return clawHubDefaultLimit
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return clawHubDefaultLimit
+	}
+	return clampClawHubLimit(n)
+}
+
+func skillMatchesQuery(q, name, desc string) bool {
+	needle := strings.ToLower(strings.TrimSpace(q))
+	if needle == "" {
+		return true
+	}
+	hay := strings.ToLower(name + " " + desc)
+	return strings.Contains(hay, needle)
+}
+
+func (s *Server) listMarketplaceSkillNames(ctx context.Context, m marketplaceRow, q string) ([]gin.H, error) {
+	items, _, err := s.listMarketplaceSkillPage(ctx, m, q, "", clawHubMaxLimit)
+	return items, err
+}
+
+func (s *Server) listMarketplaceSkillPage(ctx context.Context, m marketplaceRow, q, cursor string, limit int) ([]gin.H, *string, error) {
 	cfg := marketplaceConfigMap(m)
+	limit = clampClawHubLimit(limit)
 	switch m.Type {
+	case marketplaceTypeClawHub:
+		items, next, err := listClawHubSkills(ctx, q, cursor, limit)
+		if err != nil {
+			return nil, nil, err
+		}
+		out := make([]gin.H, 0, len(items))
+		for _, item := range items {
+			out = append(out, gin.H(item))
+		}
+		return out, next, nil
 	case "git":
 		root, err := s.ensureGitMarketplaceClone(ctx, m, cfg)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		skillsRoot := "skills"
 		if v, ok := cfg["skillsRoot"].(string); ok && v != "" {
@@ -236,7 +294,7 @@ func (s *Server) listMarketplaceSkillNames(ctx context.Context, m marketplaceRow
 		dir := filepath.Join(root, skillsRoot)
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return []gin.H{}, nil
+			return []gin.H{}, nil, nil
 		}
 		out := []gin.H{}
 		for _, e := range entries {
@@ -252,21 +310,28 @@ func (s *Server) listMarketplaceSkillNames(ctx context.Context, m marketplaceRow
 			if name == "" {
 				name = e.Name()
 			}
+			if !skillMatchesQuery(q, name, desc) {
+				continue
+			}
 			out = append(out, gin.H{"name": name, "dirName": e.Name(), "description": nullStr(desc), "type": "git"})
 		}
-		return out, nil
+		return out, nil, nil
 	case "nacos":
-		// Nacos browse lists configured skill names from config.skillNames[] until a live client is wired.
 		names, _ := cfg["skillNames"].([]any)
 		out := []gin.H{}
 		for _, n := range names {
-			if s, ok := n.(string); ok && s != "" {
-				out = append(out, gin.H{"name": s, "dirName": s, "description": "Nacos skill", "type": "nacos"})
+			s, ok := n.(string)
+			if !ok || s == "" {
+				continue
 			}
+			if !skillMatchesQuery(q, s, "Nacos skill") {
+				continue
+			}
+			out = append(out, gin.H{"name": s, "dirName": s, "description": "Nacos skill", "type": "nacos"})
 		}
-		return out, nil
+		return out, nil, nil
 	default:
-		return nil, fmt.Errorf("unsupported type")
+		return nil, nil, fmt.Errorf("unsupported type")
 	}
 }
 
@@ -330,7 +395,23 @@ func (s *Server) installGitMarketplaceSkill(ctx context.Context, owner, scopeTyp
 		_ = s.putWorkspaceFile(ctx, owner, scopeType, scopeID, "skills/"+skillName+"/"+rel, string(content), diskRoot)
 		return nil
 	})
-	return nil
+	return s.writeSkillMarketplaceMeta(ctx, owner, scopeType, scopeID, diskRoot, m, skillName, nil)
+}
+
+func (s *Server) writeSkillMarketplaceMeta(ctx context.Context, owner, scopeType, scopeID, diskRoot string, m marketplaceRow, skillName string, extra map[string]any) error {
+	body := map[string]any{
+		"marketplaceId": m.MarketplaceID,
+		"type":          m.Type,
+		"skillName":     skillName,
+	}
+	for k, v := range extra {
+		body[k] = v
+	}
+	meta, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return s.putWorkspaceFile(ctx, owner, scopeType, scopeID, "skills/"+skillName+"/.marketplace.json", string(meta), diskRoot)
 }
 
 func (s *Server) installNacosMarketplaceSkill(ctx context.Context, owner, scopeType, scopeID, diskRoot string, m marketplaceRow, skillName string) error {
@@ -338,7 +419,10 @@ func (s *Server) installNacosMarketplaceSkill(ctx context.Context, owner, scopeT
 	// Prefer inline skillBodies map in config for control-plane install without Java Nacos client.
 	if bodies, ok := cfg["skillBodies"].(map[string]any); ok {
 		if body, ok := bodies[skillName].(string); ok && body != "" {
-			return s.putWorkspaceFile(ctx, owner, scopeType, scopeID, "skills/"+skillName+"/SKILL.md", body, diskRoot)
+			if err := s.putWorkspaceFile(ctx, owner, scopeType, scopeID, "skills/"+skillName+"/SKILL.md", body, diskRoot); err != nil {
+				return err
+			}
+			return s.writeSkillMarketplaceMeta(ctx, owner, scopeType, scopeID, diskRoot, m, skillName, map[string]any{"config": cfg})
 		}
 	}
 	// Placeholder SKILL.md documenting nacos coordinates for DP-side NacosSkillRepository resolve.
@@ -347,7 +431,8 @@ func (s *Server) installNacosMarketplaceSkill(ctx context.Context, owner, scopeT
 	group, _ := cfg["group"].(string)
 	md := fmt.Sprintf("---\nname: %s\ndescription: Installed from Nacos marketplace\n---\n\n# %s\n\nSource: nacos serverAddr=%s dataId=%s group=%s\n",
 		skillName, skillName, serverAddr, dataID, group)
-	meta, _ := json.Marshal(gin.H{"marketplaceId": m.MarketplaceID, "type": "nacos", "skillName": skillName, "config": cfg})
-	_ = s.putWorkspaceFile(ctx, owner, scopeType, scopeID, "skills/"+skillName+"/.marketplace.json", string(meta), diskRoot)
+	if err := s.writeSkillMarketplaceMeta(ctx, owner, scopeType, scopeID, diskRoot, m, skillName, map[string]any{"config": cfg}); err != nil {
+		return err
+	}
 	return s.putWorkspaceFile(ctx, owner, scopeType, scopeID, "skills/"+skillName+"/SKILL.md", md, diskRoot)
 }
