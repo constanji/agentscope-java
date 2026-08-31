@@ -1,6 +1,7 @@
 import {
 	Archive,
 	Bot,
+	Copy,
 	MessageSquarePlus,
 	MoreHorizontal,
 	Pencil,
@@ -12,11 +13,35 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import type { JavaAgentItem } from '@/domain/java';
-import { FilterChip, MarketCard, MarketGrid, MarketplaceShell, MarketTag, SortChip } from '@/components/market/MarketplaceShell';
+import {
+	FilterChip,
+	MarketCard,
+	MarketGrid,
+	MarketplaceShell,
+	MarketTag,
+	SortChip,
+} from '@/components/market/MarketplaceShell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { AGENT_CATEGORIES, classifyResource, type AgentCategoryFilter } from '@/constants/agentCategories';
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from '@/components/ui/dialog';
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
+	AGENT_CATEGORIES,
+	classifyResource,
+	type AgentCategoryFilter,
+} from '@/constants/agentCategories';
 import { useAgents } from '@/hooks/useAgents';
 import { useMarketplaceMode } from '@/hooks/useMarketplaceMode';
 import { formatApiErrorForAlert } from '@/lib/api-error';
@@ -43,21 +68,26 @@ function resourceCounts(item: JavaAgentItem) {
 
 function AgentCard({
 	item,
-	onEdit,
+	onOpen,
 	onStart,
+	onEdit,
 	onArchive,
+	onClone,
 }: {
 	item: JavaAgentItem;
-	onEdit: () => void;
+	onOpen: () => void;
 	onStart: () => void;
+	onEdit: () => void;
 	onArchive: () => void;
+	onClone: () => void;
 }) {
 	const category = classifyAgent(item);
+	const canClone = item.editable || item.tier === 'CLONE';
 	return (
 		<MarketCard
-			onClick={onEdit}
+			onClick={onOpen}
 			onKeyDown={(event) => {
-				if (event.key === 'Enter' || event.key === ' ') onEdit();
+				if (event.key === 'Enter' || event.key === ' ') onOpen();
 			}}
 			tabIndex={0}
 			role="button"
@@ -73,6 +103,9 @@ function AgentCard({
 					<div className="flex min-w-0 items-center gap-2">
 						<h2 className="truncate text-[15px] font-semibold">{item.displayName}</h2>
 						{!item.editable && <Badge variant="secondary">共享</Badge>}
+						{item.tier && item.tier !== 'OWNER' ? (
+							<Badge variant="outline">{item.tier}</Badge>
+						) : null}
 					</div>
 					<p className="mt-0.5 truncate text-xs text-muted-foreground">
 						{item.editable ? '我' : item.agent.ownerId || '共享'}
@@ -90,7 +123,7 @@ function AgentCard({
 					</MarketTag>
 				))}
 			</div>
-			{item.editable && (
+			{(item.editable || canClone) && (
 				<DropdownMenu>
 					<DropdownMenuTrigger asChild onClick={(event) => event.stopPropagation()}>
 						<Button
@@ -103,15 +136,17 @@ function AgentCard({
 						</Button>
 					</DropdownMenuTrigger>
 					<DropdownMenuContent align="end">
-						<DropdownMenuItem
-							onClick={(event) => {
-								event.stopPropagation();
-								onEdit();
-							}}
-						>
-							<Pencil />
-							编辑
-						</DropdownMenuItem>
+						{item.editable ? (
+							<DropdownMenuItem
+								onClick={(event) => {
+									event.stopPropagation();
+									onEdit();
+								}}
+							>
+								<Pencil />
+								编辑
+							</DropdownMenuItem>
+						) : null}
 						<DropdownMenuItem
 							onClick={(event) => {
 								event.stopPropagation();
@@ -121,16 +156,29 @@ function AgentCard({
 							<MessageSquarePlus />
 							开始任务
 						</DropdownMenuItem>
-						<DropdownMenuItem
-							variant="destructive"
-							onClick={(event) => {
-								event.stopPropagation();
-								onArchive();
-							}}
-						>
-							<Archive />
-							归档
-						</DropdownMenuItem>
+						{canClone ? (
+							<DropdownMenuItem
+								onClick={(event) => {
+									event.stopPropagation();
+									onClone();
+								}}
+							>
+								<Copy />
+								克隆到我的专家
+							</DropdownMenuItem>
+						) : null}
+						{item.editable ? (
+							<DropdownMenuItem
+								variant="destructive"
+								onClick={(event) => {
+									event.stopPropagation();
+									onArchive();
+								}}
+							>
+								<Archive />
+								归档
+							</DropdownMenuItem>
+						) : null}
 					</DropdownMenuContent>
 				</DropdownMenu>
 			)}
@@ -140,19 +188,21 @@ function AgentCard({
 
 export function AgentsPage() {
 	const navigate = useNavigate();
-	const { agents, loading, error, refetch, archive } = useAgents();
 	const { mode, setMode } = useMarketplaceMode('mine');
+	const { agents, loading, error, refetch, archive, clone } = useAgents('all');
 	const [category, setCategory] = useState<AgentCategoryFilter>('全部');
 	const [sort, setSort] = useState<'relevance' | 'updated'>('relevance');
 	const [query, setQuery] = useState('');
+	const [selected, setSelected] = useState<JavaAgentItem | null>(null);
 	const [editorMode, setEditorMode] = useState<AgentEditorMode>('create');
 	const [editing, setEditing] = useState<JavaAgentItem | null>(null);
 	const [editorOpen, setEditorOpen] = useState(false);
+	const [cloning, setCloning] = useState(false);
 
 	const shown = useMemo(() => {
 		const needle = query.trim().toLowerCase();
 		const filtered = agents.filter((item) => {
-			if (mode === 'discover') return false;
+			if (mode === 'discover' ? item.editable : !item.editable) return false;
 			if (category !== '全部' && classifyAgent(item) !== category) return false;
 			return (
 				!needle ||
@@ -191,6 +241,20 @@ export function AgentsPage() {
 			toast.success('已归档');
 		} catch (e) {
 			toast.error(formatApiErrorForAlert(e));
+		}
+	};
+
+	const cloneAgent = async (item: JavaAgentItem) => {
+		setCloning(true);
+		try {
+			const created = await clone(item.agent.id);
+			toast.success(`已复制到我的专家「${created.name}」`);
+			setSelected(null);
+			setMode('mine');
+		} catch (e) {
+			toast.error(formatApiErrorForAlert(e));
+		} finally {
+			setCloning(false);
 		}
 	};
 
@@ -267,9 +331,9 @@ export function AgentsPage() {
 							? '尝试调整搜索或筛选条件。'
 							: mode === 'discover'
 								? '团队共享的只读专家会显示在这里。'
-								: '创建一个专家，随后可绑定技能与 MCP。'}
+								: '创建一个专家后即可开始任务。'}
 					</p>
-					{!query && category === '全部' && mode !== 'discover' ? (
+					{mode === 'mine' && !query && category === '全部' ? (
 						<Button className="mt-5" onClick={openCreate}>
 							<Plus />
 							创建专家
@@ -282,18 +346,83 @@ export function AgentsPage() {
 						<AgentCard
 							key={item.agent.id}
 							item={item}
+							onOpen={() => setSelected(item)}
 							onEdit={() => openEdit(item)}
 							onStart={() => startTask(item)}
 							onArchive={() => void archiveAgent(item)}
+							onClone={() => void cloneAgent(item)}
 						/>
 					))}
 				</MarketGrid>
 			)}
 
+			<Dialog open={selected !== null} onOpenChange={(open) => !open && setSelected(null)}>
+				<DialogContent className="sm:max-w-lg">
+					<DialogHeader>
+						<div className="flex items-center gap-3">
+							<span
+								className="flex size-11 items-center justify-center rounded-md text-lg font-semibold"
+								style={avatarTint(selected?.agent.id ?? 'agent')}
+							>
+								{selected?.displayName.slice(0, 1)}
+							</span>
+							<div>
+								<DialogTitle>{selected?.displayName}</DialogTitle>
+								<p className="mt-1 text-xs text-muted-foreground">
+									{selected?.editable
+										? '我的专家'
+										: `由 ${selected?.agent.ownerId ?? '他人'} 共享`}
+								</p>
+							</div>
+						</div>
+						<DialogDescription className="pt-3 leading-6 whitespace-pre-wrap">
+							{selected?.description || '尚未设置描述。'}
+						</DialogDescription>
+					</DialogHeader>
+					<div className="flex flex-wrap gap-2">
+						<Badge variant="outline">{selected?.editable ? '可编辑' : '只读共享'}</Badge>
+						{selected?.tier && selected.tier !== 'OWNER' ? (
+							<Badge variant="outline">{selected.tier}</Badge>
+						) : null}
+					</div>
+					<DialogFooter>
+						{selected && !selected.editable ? (
+							<Button
+								variant="outline"
+								disabled={cloning}
+								onClick={() => void cloneAgent(selected)}
+							>
+								<Copy />
+								{cloning ? '复制中...' : '复制到我的专家'}
+							</Button>
+						) : null}
+						{selected?.editable ? (
+							<Button
+								variant="outline"
+								onClick={() => {
+									openEdit(selected);
+									setSelected(null);
+								}}
+							>
+								<Pencil />
+								编辑
+							</Button>
+						) : null}
+						{selected ? (
+							<Button onClick={() => startTask(selected)}>
+								<MessageSquarePlus />
+								开始任务
+							</Button>
+						) : null}
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
 			<AgentEditorSheet
 				open={editorOpen}
 				mode={editorMode}
 				agent={editing?.agent ?? null}
+				readOnly={editing ? !editing.editable : false}
 				onOpenChange={setEditorOpen}
 				onSaved={() => void refetch()}
 				onArchived={() => void refetch()}

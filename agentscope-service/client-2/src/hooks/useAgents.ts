@@ -3,13 +3,14 @@ import {
 	ApiError,
 	javaAgentApi,
 	type AgentCreateRequest,
+	type AgentListVisibility,
 	type AgentUpdateRequest,
 	type JavaAgent,
 } from '@web/api';
 import { toJavaAgentItem, type JavaAgentItem } from '@/domain/java';
 
 /** Java Agent list plus the mutations backing the in-app editor. */
-export function useAgents() {
+export function useAgents(visibility: AgentListVisibility = 'owned') {
 	const [agents, setAgents] = useState<JavaAgentItem[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<Error | null>(null);
@@ -18,7 +19,7 @@ export function useAgents() {
 		setLoading(true);
 		setError(null);
 		try {
-			const list = await javaAgentApi.list();
+			const list = await javaAgentApi.list(visibility);
 			setAgents(list.filter((a) => !a.archivedAt).map(toJavaAgentItem));
 		} catch (e) {
 			setAgents([]);
@@ -26,7 +27,7 @@ export function useAgents() {
 		} finally {
 			setLoading(false);
 		}
-	}, []);
+	}, [visibility]);
 
 	useEffect(() => {
 		void refetch();
@@ -58,8 +59,17 @@ export function useAgents() {
 		[refetch],
 	);
 
+	const clone = useCallback(
+		async (id: string, name?: string) => {
+			const created = await javaAgentApi.clone(id, name ? { name } : {});
+			await refetch();
+			return created;
+		},
+		[refetch],
+	);
+
 	/** Raw DTOs for callers that need JavaAgent fields (e.g. defaultEnvironmentId). */
 	const javaAgents: JavaAgent[] = agents.map((item) => item.agent);
 
-	return { agents, javaAgents, loading, error, refetch, create, update, archive };
+	return { agents, javaAgents, loading, error, refetch, create, update, archive, clone };
 }

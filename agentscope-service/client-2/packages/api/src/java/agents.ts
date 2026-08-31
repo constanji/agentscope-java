@@ -1,7 +1,35 @@
 import { javaRequest } from './auth';
 import type { AgentModelBinding } from './modelBinding';
 
-export type ShareTier = 'CLONE' | 'RUN' | 'EDIT';
+export type ShareTier = 'CLONE' | 'RUN' | 'EDIT' | 'OWNER';
+export type GranteeType = 'USER' | 'WORKSPACE';
+
+export interface AgentShareGrant {
+	granteeType: GranteeType;
+	granteeId: string;
+	tier: ShareTier;
+	createdAt: number;
+	createdBy?: string;
+}
+
+export interface AgentVersionEntry {
+	version: number;
+	snapshot?: Record<string, unknown>;
+	createdAt: number;
+}
+
+export interface CloneAgentRequest {
+	newAgentId?: string;
+	name?: string;
+}
+
+export interface AddShareRequest {
+	granteeType: GranteeType;
+	granteeId: string | null;
+	tier: ShareTier;
+}
+
+export type AgentListVisibility = 'owned' | 'shared' | 'all';
 
 export interface PermissionPolicy {
 	type: 'always_allow' | 'always_ask' | 'deny' | string;
@@ -108,6 +136,7 @@ export interface AgentCreateRequest {
 	model?: string;
 	modelBinding?: AgentModelBinding | null;
 	maxIters?: number;
+	tools?: AgentToolset[];
 	skills?: SkillRef[];
 	mcpServers?: McpServerSpec[];
 	defaultEnvironmentId?: string | null;
@@ -115,7 +144,10 @@ export interface AgentCreateRequest {
 }
 
 export const javaAgentApi = {
-	list: () => javaRequest<JavaAgent[]>('/api/agents'),
+	list: (visibility: AgentListVisibility = 'owned') =>
+		javaRequest<JavaAgent[]>('/api/agents', {
+			params: visibility === 'owned' ? {} : { visibility },
+		}),
 	get: (id: string) =>
 		javaRequest<JavaAgent>(`/api/agents/${encodeURIComponent(id)}`),
 	create: (body: AgentCreateRequest) =>
@@ -134,4 +166,33 @@ export const javaAgentApi = {
 		javaRequest<void>(`/api/agents/${encodeURIComponent(id)}`, {
 			method: 'DELETE',
 		}),
+	clone: (id: string, body: CloneAgentRequest = {}) =>
+		javaRequest<JavaAgent>(`/api/agents/${encodeURIComponent(id)}/clone`, {
+			method: 'POST',
+			body,
+		}),
+	listVersions: (id: string) =>
+		javaRequest<AgentVersionEntry[]>(
+			`/api/agents/${encodeURIComponent(id)}/versions`,
+		),
+	getVersion: (id: string, version: number) =>
+		javaRequest<AgentVersionEntry>(
+			`/api/agents/${encodeURIComponent(id)}/versions/${version}`,
+		),
+	listShares: (id: string) =>
+		javaRequest<AgentShareGrant[]>(
+			`/api/agents/${encodeURIComponent(id)}/shares`,
+		),
+	addShare: (id: string, body: AddShareRequest) =>
+		javaRequest<AgentShareGrant[]>(
+			`/api/agents/${encodeURIComponent(id)}/shares`,
+			{ method: 'POST', body },
+		),
+	revokeShare: (id: string, granteeType: GranteeType, granteeId: string) =>
+		javaRequest<void>(
+			`/api/agents/${encodeURIComponent(id)}/shares/${encodeURIComponent(
+				granteeType,
+			)}/${encodeURIComponent(granteeId)}`,
+			{ method: 'DELETE' },
+		),
 };
