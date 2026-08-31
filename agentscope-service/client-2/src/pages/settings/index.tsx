@@ -194,7 +194,7 @@ export function SettingsPage() {
 									发送消息自动滚动到底部
 								</span>
 								<span className="mt-1 block text-xs text-muted-foreground">
-									关闭后浏览历史时不会被新输出拽走。
+									关闭后浏览历史时不会被新输出拽走，底部会出现「有新输出」提示。
 								</span>
 							</span>
 							<button

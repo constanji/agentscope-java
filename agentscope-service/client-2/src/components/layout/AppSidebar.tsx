@@ -5,8 +5,10 @@ import { zhCN } from 'date-fns/locale';
 import {
 	Blocks,
 	BookOpen,
+	Box,
 	Calendar,
 	ChevronRight,
+	History,
 	KeyRound,
 	MessageSquarePlus,
 	Palette,
@@ -61,12 +63,32 @@ const mainItems = [
 		prefixes: ['/agents', '/skill', '/mcp', '/channel'],
 	},
 	{ label: '资料库', path: '/knowledge', icon: BookOpen, prefixes: ['/knowledge'] },
-	{ label: '定时计划', path: '/schedule', icon: Calendar, prefixes: ['/schedule'] },
+	{
+		label: '历史',
+		path: '/history',
+		icon: History,
+		prefixes: ['/history'],
+		mockOnly: true,
+	},
+	{
+		label: 'Environment',
+		path: '/environment',
+		icon: Box,
+		prefixes: ['/environment'],
+		mockOnly: true,
+	},
+	{
+		label: '定时计划',
+		path: '/schedule',
+		icon: Calendar,
+		prefixes: ['/schedule'],
+		mockOnly: true,
+	},
 	{
 		label: '对话样式',
 		path: '/history/components',
 		icon: Blocks,
-		prefixes: ['/history'],
+		prefixes: ['/history/components', '/history/mock'],
 		mockOnly: true,
 	},
 ] as const;
@@ -315,20 +337,26 @@ export function AppSidebar() {
 									(item) =>
 										!('mockOnly' in item) || !item.mockOnly || isMockMode(),
 								)
-								.map(({ label, path, icon: Icon, prefixes }) => (
-									<SidebarMenuItem key={path}>
-										<SidebarMenuButton
-											isActive={prefixes.some((prefix) =>
-												location.pathname.startsWith(prefix),
-											)}
-											onClick={() => go(path)}
-											tooltip={label}
-										>
-											<Icon />
-											<span>{label}</span>
-										</SidebarMenuButton>
-									</SidebarMenuItem>
-								))}
+								.map(({ label, path, icon: Icon, prefixes }) => {
+									const active =
+										path === '/history'
+											? location.pathname === '/history'
+											: prefixes.some((prefix) =>
+													location.pathname.startsWith(prefix),
+												);
+									return (
+										<SidebarMenuItem key={path}>
+											<SidebarMenuButton
+												isActive={active}
+												onClick={() => go(path)}
+												tooltip={label}
+											>
+												<Icon />
+												<span>{label}</span>
+											</SidebarMenuButton>
+										</SidebarMenuItem>
+									);
+								})}
 						</SidebarMenu>
 					</SidebarGroupContent>
 				</SidebarGroup>

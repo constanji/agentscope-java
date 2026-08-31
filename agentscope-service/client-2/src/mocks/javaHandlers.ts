@@ -8,6 +8,7 @@ type MockSession = {
   status: string;
   createdAt: number;
   updatedAt: number;
+  archivedAt?: number | null;
   events: SessionEvent[];
   seq: number;
   agentOverridesJson?: string | null;
@@ -59,12 +60,14 @@ type MockAgent = {
   skills: MockSkillRef[];
   modelBinding?: Record<string, unknown> | null;
   scope: 'user';
+  ownerId?: string;
   createdAt: number;
   updatedAt: number;
   defaultEnvironmentId: string;
   defaultVaultIds?: string[];
   version: number;
   archivedAt: number | null;
+  tierForCurrentUser?: string;
 };
 
 const mockAgent: MockAgent = {
@@ -101,18 +104,69 @@ const mockAgent: MockAgent = {
   createdAt: now(),
   updatedAt: now(),
   defaultEnvironmentId: 'env_local',
+  defaultVaultIds: [],
   version: 1,
   archivedAt: null,
+  ownerId: 'u_admin',
+  tierForCurrentUser: 'EDIT',
 };
 
 /** Mutable agent store so the in-app editor can exercise create/archive/delete. */
 const agents = new Map<string, MockAgent>([[mockAgent.id, mockAgent]]);
 
+const sharedAgents = new Map<string, MockAgent>([
+  [
+    'agt_shared',
+    {
+      id: 'agt_shared',
+      name: 'Shared Demo',
+      description: 'Shared with current user (RUN)',
+      category: '通用',
+      system: 'You are a shared assistant.',
+      model: 'mock-model',
+      maxIters: 20,
+      tools: [],
+      mcpServers: [],
+      skills: [],
+      modelBinding: null,
+      scope: 'user',
+      ownerId: 'u_peer',
+      createdAt: now(),
+      updatedAt: now(),
+      defaultEnvironmentId: 'env_local',
+      defaultVaultIds: [],
+      version: 2,
+      archivedAt: null,
+      tierForCurrentUser: 'RUN',
+    },
+  ],
+]);
+
+const agentVersions = new Map<string, Array<{ version: number; createdAt: number; snapshot: Record<string, unknown> }>>([
+  [mockAgent.id, [{ version: 1, createdAt: mockAgent.createdAt, snapshot: { name: mockAgent.name } }]],
+  ['agt_shared', [{ version: 2, createdAt: now(), snapshot: { name: 'Shared Demo' } }]],
+]);
+
+const agentShares = new Map<
+  string,
+  Array<{ granteeType: string; granteeId: string; tier: string; createdAt: number }>
+>([[mockAgent.id, []]]);
+
 function findAgent(id: unknown): MockAgent | undefined {
   return agents.get(String(id));
 }
 
-const mockEnv = {
+type MockEnvironment = {
+  id: string;
+  name: string;
+  type: string;
+  config: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+  archivedAt: number | null;
+};
+
+const mockEnv: MockEnvironment = {
   id: 'env_local',
   name: 'default-local',
   type: 'local',
@@ -121,6 +175,8 @@ const mockEnv = {
   updatedAt: now(),
   archivedAt: null,
 };
+
+const environments = new Map<string, MockEnvironment>([[mockEnv.id, mockEnv]]);
 
 type MockMarketplace = {
   id: string;
@@ -157,18 +213,19 @@ type MockCredential = {
   baseUrl: string | null;
   hasSecret: boolean;
   maskedSecret: string | null;
+  models: string[];
   createdAt: number;
   updatedAt: number;
 };
 
 const DEFAULT_MARKETPLACES: MockMarketplace[] = [
   {
-    id: 'mkt_demo',
+    id: 'clawhub',
     name: 'ClawHub',
-    type: 'git',
-    config: { remoteUrl: 'https://example.com/skills.git', branch: 'main' },
+    type: 'clawhub',
+    config: { baseUrl: 'https://clawhub.ai' },
     enabled: true,
-    ownerId: 'u_admin',
+    ownerId: 'system',
     createdAt: now(),
     updatedAt: now(),
   },
@@ -231,6 +288,7 @@ const DEFAULT_CREDENTIALS: MockCredential[] = [
     baseUrl: null,
     hasSecret: true,
     maskedSecret: 'sk-****abcd',
+    models: [],
     createdAt: now(),
     updatedAt: now(),
   },
@@ -335,8 +393,48 @@ export function resetJavaMockData(): void {
 	];
 	mockAgent.version = 1;
 	mockAgent.archivedAt = null;
+	mockAgent.defaultVaultIds = [];
+	mockAgent.tierForCurrentUser = 'EDIT';
 	agents.clear();
 	agents.set(mockAgent.id, mockAgent);
+	sharedAgents.clear();
+	sharedAgents.set('agt_shared', {
+		id: 'agt_shared',
+		name: 'Shared Demo',
+		description: 'Shared with current user (RUN)',
+		category: '通用',
+		system: 'You are a shared assistant.',
+		model: 'mock-model',
+		maxIters: 20,
+		tools: [],
+		mcpServers: [],
+		skills: [],
+		modelBinding: null,
+		scope: 'user',
+		ownerId: 'u_peer',
+		createdAt: now(),
+		updatedAt: now(),
+		defaultEnvironmentId: 'env_local',
+		defaultVaultIds: [],
+		version: 2,
+		archivedAt: null,
+		tierForCurrentUser: 'RUN',
+	});
+	agentVersions.clear();
+	agentVersions.set(mockAgent.id, [
+		{ version: 1, createdAt: mockAgent.createdAt, snapshot: { name: mockAgent.name } },
+	]);
+	agentVersions.set('agt_shared', [
+		{ version: 2, createdAt: now(), snapshot: { name: 'Shared Demo' } },
+	]);
+	agentShares.clear();
+	agentShares.set(mockAgent.id, []);
+	environments.clear();
+	environments.set(mockEnv.id, {
+		...mockEnv,
+		archivedAt: null,
+		updatedAt: now(),
+	});
 }
 
 /** Test helper: next SSE open returns 503 once. */
@@ -375,7 +473,7 @@ function encodeSse(event: SessionEvent): string {
   return `data: ${JSON.stringify(event)}\n\n`;
 }
 
-async function runMockTurn(session: MockSession, text: string) {
+async function runMockTurn(session: MockSession, text: string, options?: { regenerate?: boolean }) {
   pushEvent(session, 'session.status_running');
   await delay(120);
 
@@ -435,7 +533,13 @@ async function runMockTurn(session: MockSession, text: string) {
       createdAt: now(),
     }),
   );
-  for (const chunk of ['你好，', '这是 Mock ', '回复。']) {
+  const replyText = options?.regenerate
+    ? '这是重新生成的 Mock 回复。'
+    : '你好，这是 Mock 回复。';
+  const chunks = options?.regenerate
+    ? ['这是', '重新生成的 ', 'Mock 回复。']
+    : ['你好，', '这是 Mock ', '回复。'];
+  for (const chunk of chunks) {
     await delay(80);
     streamWaiters.get(session.id)?.forEach((cb) =>
       cb({
@@ -448,7 +552,7 @@ async function runMockTurn(session: MockSession, text: string) {
       }),
     );
   }
-  pushEvent(session, 'agent.message', { text: '你好，这是 Mock 回复。' });
+  pushEvent(session, 'agent.message', { text: replyText });
   pushEvent(session, 'session.status_idle');
 }
 
@@ -475,9 +579,22 @@ export const handlers = [
     }),
   ),
 
-  http.get('/api/agents', () =>
-    HttpResponse.json([...agents.values()].filter((a) => !a.archivedAt)),
-  ),
+  http.get('/api/agents', ({ request }) => {
+    const url = new URL(request.url);
+    const visibility = (url.searchParams.get('visibility') || 'owned').toLowerCase();
+    if (visibility === 'shared') {
+      return HttpResponse.json(
+        [...sharedAgents.values()].filter((a) => !a.archivedAt),
+      );
+    }
+    if (visibility === 'all') {
+      return HttpResponse.json([
+        ...[...agents.values()].filter((a) => !a.archivedAt),
+        ...[...sharedAgents.values()].filter((a) => !a.archivedAt),
+      ]);
+    }
+    return HttpResponse.json([...agents.values()].filter((a) => !a.archivedAt));
+  }),
   http.post('/api/agents', async ({ request }) => {
     const body = (await request.json()) as Partial<MockAgent> & { name?: string };
     if (!body.name) {
@@ -499,14 +616,21 @@ export const handlers = [
       createdAt: now(),
       updatedAt: now(),
       defaultEnvironmentId: body.defaultEnvironmentId || 'env_local',
+      defaultVaultIds: body.defaultVaultIds ?? [],
       version: 1,
       archivedAt: null,
+      tierForCurrentUser: 'EDIT',
     };
     agents.set(created.id, created);
+    agentVersions.set(created.id, [
+      { version: 1, createdAt: created.createdAt, snapshot: { name: created.name } },
+    ]);
+    agentShares.set(created.id, []);
     return HttpResponse.json(created);
   }),
   http.get('/api/agents/:id', ({ params }) => {
-    const found = findAgent(params.id);
+    const found =
+      findAgent(params.id) ?? sharedAgents.get(String(params.id)) ?? null;
     if (!found) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
     return HttpResponse.json(found);
   }),
@@ -533,8 +657,16 @@ export const handlers = [
     if (body.defaultEnvironmentId !== undefined) {
       found.defaultEnvironmentId = body.defaultEnvironmentId || 'env_local';
     }
+    if (body.defaultVaultIds !== undefined) found.defaultVaultIds = body.defaultVaultIds;
     found.version += 1;
     found.updatedAt = now();
+    const versions = agentVersions.get(found.id) ?? [];
+    versions.push({
+      version: found.version,
+      createdAt: found.updatedAt,
+      snapshot: { name: found.name },
+    });
+    agentVersions.set(found.id, versions);
     return HttpResponse.json(found);
   }),
   http.post('/api/agents/:id/archive', ({ params }) => {
@@ -550,34 +682,154 @@ export const handlers = [
     }
     return new HttpResponse(null, { status: 204 });
   }),
-
-  http.get('/api/environments', () => HttpResponse.json([mockEnv])),
-  http.get('/api/environments/:id', ({ params }) => {
-    if (params.id !== mockEnv.id) {
+  http.post('/api/agents/:id/clone', ({ params }) => {
+    const src =
+      findAgent(params.id) ?? sharedAgents.get(String(params.id)) ?? null;
+    if (!src) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
+    const created: MockAgent = {
+      ...structuredClone(src),
+      id: `agt_${Math.random().toString(36).slice(2, 8)}`,
+      name: `${src.name} (copy)`,
+      createdAt: now(),
+      updatedAt: now(),
+      version: 1,
+      archivedAt: null,
+      tierForCurrentUser: 'EDIT',
+      ownerId: 'u_admin',
+    };
+    agents.set(created.id, created);
+    agentVersions.set(created.id, [
+      { version: 1, createdAt: created.createdAt, snapshot: { name: created.name } },
+    ]);
+    agentShares.set(created.id, []);
+    return HttpResponse.json(created);
+  }),
+  http.get('/api/agents/:id/versions', ({ params }) => {
+    const id = String(params.id);
+    if (!findAgent(id) && !sharedAgents.has(id)) {
       return HttpResponse.json({ message: 'Not found' }, { status: 404 });
     }
-    return HttpResponse.json(mockEnv);
+    return HttpResponse.json(agentVersions.get(id) ?? []);
+  }),
+  http.get('/api/agents/:id/shares', ({ params }) => {
+    const id = String(params.id);
+    if (!findAgent(id)) {
+      return HttpResponse.json({ message: 'Not found' }, { status: 404 });
+    }
+    return HttpResponse.json(agentShares.get(id) ?? []);
+  }),
+  http.post('/api/agents/:id/shares', async ({ params, request }) => {
+    const id = String(params.id);
+    if (!findAgent(id)) {
+      return HttpResponse.json({ message: 'Not found' }, { status: 404 });
+    }
+    const body = (await request.json()) as {
+      granteeType: string;
+      granteeId: string | null;
+      tier: string;
+    };
+    const list = agentShares.get(id) ?? [];
+    const grant = {
+      granteeType: body.granteeType,
+      granteeId: body.granteeId ?? '',
+      tier: body.tier,
+      createdAt: now(),
+    };
+    const next = [
+      ...list.filter(
+        (s) =>
+          !(s.granteeType === grant.granteeType && s.granteeId === grant.granteeId),
+      ),
+      grant,
+    ];
+    agentShares.set(id, next);
+    return HttpResponse.json(next);
+  }),
+  http.delete('/api/agents/:id/shares/:granteeType/:granteeId', ({ params }) => {
+    const id = String(params.id);
+    const list = agentShares.get(id) ?? [];
+    agentShares.set(
+      id,
+      list.filter(
+        (s) =>
+          !(
+            s.granteeType === String(params.granteeType) &&
+            s.granteeId === String(params.granteeId)
+          ),
+      ),
+    );
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  http.get('/api/environments', () =>
+    HttpResponse.json([...environments.values()].filter((e) => !e.archivedAt)),
+  ),
+  http.get('/api/environments/default', () => {
+    const active = [...environments.values()].filter((e) => !e.archivedAt);
+    const preferred = active.find((e) => e.type === 'local') ?? active[0] ?? mockEnv;
+    if (!environments.has(preferred.id)) environments.set(preferred.id, preferred);
+    return HttpResponse.json(preferred);
+  }),
+  http.get('/api/environments/:id', ({ params }) => {
+    const found = environments.get(String(params.id));
+    if (!found) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
+    return HttpResponse.json(found);
   }),
   http.post('/api/environments', async ({ request }) => {
-    const body = (await request.json()) as { name: string; type: string };
+    const body = (await request.json()) as { name: string; type: string; config?: unknown };
     const env = {
       id: `env_${Math.random().toString(36).slice(2, 8)}`,
       name: body.name,
-      type: body.type,
-      config: {},
+      type: body.type || 'local',
+      config: (body.config as Record<string, unknown>) ?? {},
       createdAt: now(),
       updatedAt: now(),
-      archivedAt: null,
+      archivedAt: null as number | null,
+      apiKey: `ek_${Math.random().toString(36).slice(2, 12)}`,
     };
+    environments.set(env.id, env);
     return HttpResponse.json(env);
+  }),
+  http.patch('/api/environments/:id', async ({ params, request }) => {
+    const found = environments.get(String(params.id));
+    if (!found) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
+    const body = (await request.json()) as { name?: string; config?: Record<string, unknown> };
+    if (body.name !== undefined) found.name = body.name;
+    if (body.config !== undefined) found.config = body.config;
+    found.updatedAt = now();
+    return HttpResponse.json(found);
+  }),
+  http.post('/api/environments/:id/archive', ({ params }) => {
+    const found = environments.get(String(params.id));
+    if (!found) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
+    found.archivedAt = now();
+    found.updatedAt = now();
+    return HttpResponse.json(found);
+  }),
+  http.delete('/api/environments/:id', ({ params }) => {
+    if (!environments.delete(String(params.id))) {
+      return HttpResponse.json({ message: 'Not found' }, { status: 404 });
+    }
+    return new HttpResponse(null, { status: 204 });
+  }),
+  http.post('/api/environments/:id/rotate-key', ({ params }) => {
+    const found = environments.get(String(params.id));
+    if (!found) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
+    return HttpResponse.json({
+      ...found,
+      apiKey: `ek_${Math.random().toString(36).slice(2, 12)}`,
+      updatedAt: now(),
+    });
   }),
 
   http.get('/api/sessions', ({ request }) => {
     const url = new URL(request.url);
     const agentId = url.searchParams.get('agentId');
+    const status = (url.searchParams.get('status') || 'active').toLowerCase();
     let list = [...sessions.values()];
     if (agentId) list = list.filter((s) => s.agentId === agentId);
-    list = list.filter((s) => s.status !== 'archived');
+    if (status === 'active') list = list.filter((s) => s.status !== 'archived');
+    else if (status === 'archived') list = list.filter((s) => s.status === 'archived');
     return HttpResponse.json(
       list.map(({ events: _e, seq: _s, ...rest }) => rest),
     );
@@ -597,14 +849,14 @@ export const handlers = [
       );
     }
     const agentId = typeof body.agent === 'string' ? body.agent : body.agent?.id;
-    if (!agentId || !body.environmentId) {
-      return HttpResponse.json({ message: 'agent and environmentId required' }, { status: 400 });
+    if (!agentId) {
+      return HttpResponse.json({ message: 'agent required' }, { status: 400 });
     }
     const id = `sess_${Math.random().toString(36).slice(2, 10)}`;
     const session: MockSession = {
       id,
       agentId,
-      environmentId: body.environmentId,
+      environmentId: body.environmentId || 'env_local',
       status: 'created',
       createdAt: now(),
       updatedAt: now(),
@@ -620,6 +872,26 @@ export const handlers = [
   http.get('/api/sessions/:id', ({ params }) => {
     const session = sessions.get(String(params.id));
     if (!session) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
+    const { events: _e, seq: _s, ...rest } = session;
+    return HttpResponse.json(rest);
+  }),
+
+	http.post('/api/sessions/:id/archive', ({ params }) => {
+    const session = sessions.get(String(params.id));
+    if (!session) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
+    session.status = 'archived';
+    session.archivedAt = now();
+    session.updatedAt = session.archivedAt;
+    const { events: _e, seq: _s, ...rest } = session;
+    return HttpResponse.json(rest);
+  }),
+
+  http.post('/api/sessions/:id/restore', ({ params }) => {
+    const session = sessions.get(String(params.id));
+    if (!session) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
+    session.status = 'idle';
+    session.archivedAt = null;
+    session.updatedAt = now();
     const { events: _e, seq: _s, ...rest } = session;
     return HttpResponse.json(rest);
   }),
@@ -689,6 +961,24 @@ export const handlers = [
         const text = String(inbound.payload?.text ?? '');
         recorded.push(pushEvent(session, 'user.message', { text }));
         void runMockTurn(session, text);
+      } else if (inbound.type === 'user.regenerate') {
+        const lastUser = [...session.events].reverse().find((e) => e.type === 'user.message');
+        const text = String(lastUser?.payload?.text ?? inbound.payload?.text ?? '');
+        if (!text) {
+          return HttpResponse.json(
+            {
+              type: 'error',
+              error: {
+                type: 'invalid_request_error',
+                code: 'missing_user_message',
+                message: 'user.regenerate requires a prior user.message',
+              },
+            },
+            { status: 400 },
+          );
+        }
+        recorded.push(pushEvent(session, 'user.regenerate', { text }));
+        void runMockTurn(session, text, { regenerate: true });
       } else if (inbound.type === 'user.tool_confirmation') {
         // Require `allow` (not `confirmed`) — mirrors dataplane.
         const allow = inbound.payload?.allow === true;
@@ -836,6 +1126,15 @@ export const handlers = [
     const id = String(params.id);
     return HttpResponse.json(librarySkills.get(id) ?? []);
   }),
+  http.get('/api/workspaces/:id/skills/:name/download', ({ params }) => {
+    const name = String(params.name);
+    return HttpResponse.arrayBuffer(new Uint8Array([0]).buffer, {
+      headers: {
+        'Content-Type': 'application/x-tar',
+        'Content-Disposition': `attachment; filename="${name}.tar"`,
+      },
+    });
+  }),
   http.get('/api/workspaces/:id/skills/:name', ({ params }) => {
     const id = String(params.id);
     const name = String(params.name);
@@ -851,6 +1150,74 @@ export const handlers = [
         `# ${found.name}\n\n${found.description ?? '暂无描述'}`,
       resources: { 'references/readme.md': 'Example resource' },
     });
+  }),
+  http.post('/api/workspaces/:id/skills/import', async ({ params, request }) => {
+    const id = String(params.id);
+    const form = await request.formData();
+    const folderFiles = form.getAll('files').filter((value): value is File => value instanceof File);
+    const packed = form.get('file');
+    let markdown = '';
+    let fallback = 'skill';
+    let resourceCount = 0;
+    if (folderFiles.length > 0) {
+      const skillFile = folderFiles.find((file) =>
+        (file.webkitRelativePath || file.name).toUpperCase().endsWith('SKILL.MD'),
+      );
+      if (!skillFile) {
+        return HttpResponse.json({ error: 'Folder must contain SKILL.md' }, { status: 422 });
+      }
+      markdown = await skillFile.text();
+      const rel = skillFile.webkitRelativePath || skillFile.name;
+      const root = rel.includes('/') ? rel.split('/')[0] : '';
+      fallback = (root || 'skill').toLowerCase();
+      resourceCount = Math.max(0, folderFiles.length - 1);
+    } else if (packed instanceof File) {
+      const fname = packed.name.toLowerCase();
+      if (fname.endsWith('.zip') || fname.endsWith('.skill')) {
+        return HttpResponse.json(
+          { error: 'Archive must contain exactly one root or one-level SKILL.md' },
+          { status: 422 },
+        );
+      }
+      if (!fname.endsWith('.md')) {
+        return HttpResponse.json(
+          { error: 'Only .md, .zip and .skill files are supported' },
+          { status: 422 },
+        );
+      }
+      markdown = await packed.text();
+      fallback = packed.name.replace(/\.md$/i, '').toLowerCase() || 'skill';
+    } else {
+      return HttpResponse.json({ error: 'No skill file selected' }, { status: 422 });
+    }
+    const frontName = markdown.match(/^---[\s\S]*?^name:\s*["']?([a-z0-9][a-z0-9-]*)["']?/m)?.[1];
+    const name = frontName || fallback;
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
+      return HttpResponse.json(
+        { error: 'Skill name must contain lowercase letters, digits and hyphens' },
+        { status: 422 },
+      );
+    }
+    librarySkillMarkdown.set(`${id}:${name}`, markdown);
+    const lines = markdown.split('\n').map((line) => line.trim());
+    const description = lines.find((line) => line && !line.startsWith('#') && !line.startsWith('-')) ?? null;
+    const saved: MockWorkspaceSkill = {
+      dirName: name,
+      name,
+      description,
+      sizeBytes: markdown.length,
+      resourceCount,
+      hasReferences: folderFiles.some((file) =>
+        (file.webkitRelativePath || file.name).includes('references/'),
+      ),
+      hasScripts: folderFiles.some((file) =>
+        (file.webkitRelativePath || file.name).includes('scripts/'),
+      ),
+      origin: 'custom',
+    };
+    const current = librarySkills.get(id) ?? [];
+    librarySkills.set(id, [...current.filter((s) => s.dirName !== name && s.name !== name), saved]);
+    return HttpResponse.json(saved, { status: 201 });
   }),
   http.put('/api/workspaces/:id/skills/:name', async ({ params, request }) => {
     const id = String(params.id);
@@ -1165,10 +1532,19 @@ export const handlers = [
     marketplaces = marketplaces.filter((m) => m.id !== String(params.id));
     return new HttpResponse(null, { status: 204 });
   }),
-  http.get('/api/marketplaces/:id/skills', ({ params }) => {
+  http.get('/api/marketplaces/:id/skills', ({ request, params }) => {
     const found = marketplaces.find((m) => m.id === String(params.id));
     if (!found) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
-    return HttpResponse.json(DEFAULT_MARKET_SKILLS);
+    const url = new URL(request.url);
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const items = q
+      ? DEFAULT_MARKET_SKILLS.filter(
+          (skill) =>
+            skill.name.toLowerCase().includes(q) ||
+            (skill.description ?? '').toLowerCase().includes(q),
+        )
+      : DEFAULT_MARKET_SKILLS;
+    return HttpResponse.json({ items, nextCursor: null });
   }),
   http.post('/api/agents/:id/skills/workspace/marketplace-install', async ({ request }) => {
     const body = (await request.json()) as { marketplaceId?: string; skillName?: string };
@@ -1334,6 +1710,7 @@ export const handlers = [
       baseUrl: body.baseUrl ?? null,
       hasSecret: true,
       maskedSecret: `${body.secret.slice(0, 3)}****${body.secret.slice(-4)}`,
+      models: [],
       createdAt: now(),
       updatedAt: now(),
     };
@@ -1345,6 +1722,7 @@ export const handlers = [
       label?: string;
       secret?: string;
       baseUrl?: string | null;
+      models?: string[];
     };
     const found = credentials.find((c) => c.id === String(params.id));
     if (!found) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
@@ -1352,6 +1730,7 @@ export const handlers = [
       ...found,
       label: body.label ?? found.label,
       baseUrl: body.baseUrl !== undefined ? body.baseUrl : found.baseUrl,
+      models: body.models ?? found.models,
       maskedSecret: body.secret
         ? `${body.secret.slice(0, 3)}****${body.secret.slice(-4)}`
         : found.maskedSecret,
@@ -1367,7 +1746,11 @@ export const handlers = [
   http.post('/api/credentials/:id/validate', ({ params }) => {
     const found = credentials.find((c) => c.id === String(params.id));
     if (!found) return HttpResponse.json({ message: 'Not found' }, { status: 404 });
-    return HttpResponse.json({ ok: true, message: '端点可用', latencyMs: 42 });
+    return HttpResponse.json({
+      ok: true,
+      checks: { decrypt: 'ok', endpoint: 'ok', modelCount: 2 },
+      checkedAt: Date.now(),
+    });
   }),
   http.get('/api/models', ({ request }) => {
     const credentialId = new URL(request.url).searchParams.get('credentialId') ?? '';
@@ -1375,13 +1758,20 @@ export const handlers = [
     if (!found) {
       return HttpResponse.json({ message: 'credentialId required' }, { status: 400 });
     }
+    const haystack = (found.baseUrl ?? '').toLowerCase();
     const models =
       found.type === 'dashscope'
         ? [
-            { id: 'qwen-max', name: 'qwen-max', contextWindow: 32768 },
-            { id: 'qwen-plus', name: 'qwen-plus', contextWindow: 131072 },
+            { id: 'qwen-plus', name: 'qwen-plus' },
+            { id: 'qwen-flash', name: 'qwen-flash' },
           ]
-        : [{ id: 'gpt-4o-mini', name: 'gpt-4o-mini', contextWindow: 128000 }];
+        : haystack.includes('deepseek.com')
+          ? [
+              { id: 'deepseek-chat', name: 'deepseek-chat' },
+              { id: 'deepseek-reasoner', name: 'deepseek-reasoner' },
+              { id: 'deepseek-v4-flash', name: 'deepseek-v4-flash' },
+            ]
+          : [{ id: 'gpt-4o-mini', name: 'gpt-4o-mini' }];
     return HttpResponse.json({
       provider: found.type,
       credentialId,

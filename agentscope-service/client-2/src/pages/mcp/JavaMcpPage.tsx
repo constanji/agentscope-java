@@ -367,8 +367,8 @@ export function McpPage() {
 	return (
 		<MarketplaceShell
 			title={mode === 'mine' ? '我的 MCP' : 'MCP'}
-			kicker="个人库"
-			description="发现并配置 MCP，安装后进入个人库；在专家编辑器中绑定后才会注入运行时。"
+			kicker="专家"
+			description="发现并配置 MCP，安装后可添加到任务工作区。"
 			query={query}
 			onQueryChange={setQuery}
 			searchPlaceholder={mode === 'discover' ? '搜索 MCP 名称或描述' : '搜索已安装 MCP'}

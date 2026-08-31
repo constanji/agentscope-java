@@ -133,8 +133,8 @@ export function SchedulePage() {
 				<div>
 					<h1 className="text-xl font-semibold">定时计划</h1>
 					<p className="mt-1 text-sm text-muted-foreground">
-						对接 Java `/api/deployments`（cron / webhook / manual），非 Python
-						`/api/schedules`。
+						半成品：创建 / 运行 / 暂停 / 归档。完整编辑、日历与运行历史一期不做；
+						对接 `/api/deployments`。
 					</p>
 				</div>
 				<div className="flex gap-2">

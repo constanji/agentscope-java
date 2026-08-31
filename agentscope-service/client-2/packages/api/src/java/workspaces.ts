@@ -1,4 +1,5 @@
-import { javaRequest } from './auth';
+import { ApiError } from '../client';
+import { getToken, javaRequest, readJavaApiError, resolveJavaUrl } from './auth';
 import type { AgentToolset, McpServerSpec, SkillRef } from './agents';
 import type { MarketplaceInstallRequest } from './marketplaces';
 
@@ -60,6 +61,27 @@ export interface WorkspaceSummary {
 	subagentCount?: number;
 }
 
+export function buildSkillImportFormData(files: File[]): FormData {
+	const formData = new FormData();
+	if (files.length === 1) {
+		formData.append('file', files[0]);
+	} else {
+		for (const file of files) {
+			formData.append('files', file, file.webkitRelativePath || file.name);
+		}
+		formData.append(
+			'manifest',
+			JSON.stringify({
+				entries: files.map((file) => ({
+					path: file.webkitRelativePath || file.name,
+					size: file.size,
+				})),
+			}),
+		);
+	}
+	return formData;
+}
+
 export const javaWorkspaceApi = {
 	list: () => javaRequest<WorkspaceSummary[]>('/api/workspaces'),
 	get: (id: string) =>
@@ -78,6 +100,27 @@ export const javaWorkspaceApi = {
 		javaRequest<WorkspaceSkillDetail>(
 			`/api/workspaces/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`,
 		),
+	/**
+	 * Import a local skill folder / `.md` / `.zip` / `.skill` into the library.
+	 * Matches Python `POST /skill/import` (multipart `file` or `files`).
+	 */
+	importSkill: async (id: string, files: File[]): Promise<WorkspaceSkillInfo> => {
+		if (!files.length) {
+			throw new ApiError(422, 'No skill file selected');
+		}
+		const formData = buildSkillImportFormData(files);
+		const headers: Record<string, string> = {};
+		const token = getToken();
+		if (token) headers.Authorization = `Bearer ${token}`;
+		const res = await fetch(
+			resolveJavaUrl(`/api/workspaces/${encodeURIComponent(id)}/skills/import`),
+			{ method: 'POST', headers, body: formData },
+		);
+		if (!res.ok) {
+			throw await readJavaApiError(res, 'Failed to import skill');
+		}
+		return res.json() as Promise<WorkspaceSkillInfo>;
+	},
 	/** Creates or overwrites a custom skill in the workspace library. */
 	putSkill: (
 		id: string,
@@ -93,6 +136,24 @@ export const javaWorkspaceApi = {
 			`/api/workspaces/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`,
 			{ method: 'DELETE' },
 		),
+	downloadSkill: async (id: string, name: string) => {
+		const headers: Record<string, string> = {};
+		const token = getToken();
+		if (token) headers.Authorization = `Bearer ${token}`;
+		const res = await fetch(
+			resolveJavaUrl(
+				`/api/workspaces/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}/download`,
+			),
+			{ headers },
+		);
+		if (!res.ok) {
+			throw await readJavaApiError(res, 'Failed to download skill');
+		}
+		const blob = await res.blob();
+		const disposition = res.headers.get('Content-Disposition') ?? '';
+		const matched = disposition.match(/filename="([^"]+)"/);
+		return { blob, filename: matched?.[1] || `${name}.tar` };
+	},
 	marketplaceInstall: (id: string, body: MarketplaceInstallRequest) =>
 		javaRequest<{ installed?: unknown; origin?: string; status?: string }>(
 			`/api/workspaces/${encodeURIComponent(id)}/skills/marketplace-install`,

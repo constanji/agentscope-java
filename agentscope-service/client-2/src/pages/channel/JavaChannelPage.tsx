@@ -82,7 +82,8 @@ export function ChannelPage() {
 				<div>
 					<h1 className="text-xl font-semibold">频道</h1>
 					<p className="mt-1 text-sm text-muted-foreground">
-						把专家接到飞书、钉钉、Webhook 等外部入口。对接 `/api/channels`。
+						半成品：列表与启停。创建 / 编辑 / 绑定请用官方 Console。企业微信 /
+						钉钉 / 飞书接入一期不做。
 					</p>
 				</div>
 				<Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>

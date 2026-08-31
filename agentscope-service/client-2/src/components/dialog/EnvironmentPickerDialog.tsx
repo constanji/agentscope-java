@@ -11,8 +11,8 @@ import {
 } from '@/components/ui/dialog';
 
 /**
- * Pick an Environment when the Agent has no defaultEnvironmentId.
- * Does NOT auto-create environments (Phase A rule).
+ * When the Agent has no defaultEnvironmentId the chat path auto-provisions a
+ * local Environment instead of opening this dialog.
  */
 export function EnvironmentPickerDialog({
 	open,

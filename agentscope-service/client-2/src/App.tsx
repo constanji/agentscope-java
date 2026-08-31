@@ -21,6 +21,11 @@ const SettingsPage = lazy(() =>
 const HistoryPage = lazy(() =>
 	import('@/pages/history').then((m) => ({ default: m.HistoryPage })),
 );
+const SessionHistoryPage = lazy(() =>
+	import('@/pages/history/SessionHistoryPage').then((m) => ({
+		default: m.SessionHistoryPage,
+	})),
+);
 const HistoryComponentsPage = lazy(() =>
 	import('@/pages/history/components').then((m) => ({
 		default: m.HistoryComponentsPage,
@@ -42,6 +47,11 @@ const SchedulePage = lazy(() =>
 const CredentialPage = lazy(() =>
 	import('@/pages/credential/JavaCredentialPage').then((m) => ({
 		default: m.CredentialPage,
+	})),
+);
+const EnvironmentPage = lazy(() =>
+	import('@/pages/environment/JavaEnvironmentPage').then((m) => ({
+		default: m.EnvironmentPage,
 	})),
 );
 const McpPage = lazy(() =>
@@ -104,6 +114,14 @@ const router = createBrowserRouter([
 						),
 					},
 					{
+						path: '/environment',
+						element: (
+							<LazyPage>
+								<EnvironmentPage />
+							</LazyPage>
+						),
+					},
+					{
 						path: '/mcp',
 						element: (
 							<LazyPage>
@@ -142,9 +160,16 @@ const router = createBrowserRouter([
 							</LazyPage>
 						),
 					},
-					{ path: '/history', element: <Navigate to="/history/components" replace /> },
 					{
-						path: '/history/:taskId',
+						path: '/history',
+						element: (
+							<LazyPage>
+								<SessionHistoryPage />
+							</LazyPage>
+						),
+					},
+					{
+						path: '/history/mock',
 						element: (
 							<LazyPage>
 								<HistoryPage />
