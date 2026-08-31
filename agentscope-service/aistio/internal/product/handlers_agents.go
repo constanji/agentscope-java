@@ -38,17 +38,19 @@ func (s *Server) registerAgents(r gin.IRouter) {
 }
 
 type agentCreateReq struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Description   string `json:"description"`
-	System        string `json:"system"`
-	SysPrompt     string `json:"sysPrompt"`
-	Model         string `json:"model"`
-	MaxIters      *int   `json:"maxIters"`
-	Tools         any    `json:"tools"`
-	McpServers    any    `json:"mcpServers"`
-	Skills        any    `json:"skills"`
-	Multiagent    any    `json:"multiagent"`
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	Description   string  `json:"description"`
+	Category      *string `json:"category"`
+	System        string  `json:"system"`
+	SysPrompt     string  `json:"sysPrompt"`
+	Model         string  `json:"model"`
+	MaxIters      *int    `json:"maxIters"`
+	Tools         any     `json:"tools"`
+	McpServers    any     `json:"mcpServers"`
+	Skills        any     `json:"skills"`
+	Multiagent    any     `json:"multiagent"`
+	ModelBinding  any     `json:"modelBinding"`
 	WorkspacePath string  `json:"workspacePath"`
 	WorkspaceID   *string `json:"workspaceId"`
 	Version       *int    `json:"version"`
@@ -59,26 +61,28 @@ type agentCreateReq struct {
 }
 
 type agentRow struct {
-	OwnerID                    string
-	AgentID                    string
-	WorkspacePath              *string
-	WorkspaceID                *string
-	Name                       string
-	Description                *string
-	SysPrompt                  *string
-	Model                      *string
-	MaxIters                   *int
-	ToolsJSON                  *string
-	McpServersJSON             *string
-	SkillsJSON                 *string
-	MultiagentJSON             *string
-	DefaultEnvironmentID       *string
-	DefaultVaultIDsJSON        *string
-	DefaultMemoryStoreIDsJSON  *string
-	HeadVersion                int
-	ArchivedAt                 *int64
-	CreatedAt                  int64
-	UpdatedAt                  int64
+	OwnerID                   string
+	AgentID                   string
+	WorkspacePath             *string
+	WorkspaceID               *string
+	Name                      string
+	Description               *string
+	Category                  *string
+	SysPrompt                 *string
+	Model                     *string
+	MaxIters                  *int
+	ToolsJSON                 *string
+	McpServersJSON            *string
+	SkillsJSON                *string
+	MultiagentJSON            *string
+	ModelBindingJSON          *string
+	DefaultEnvironmentID      *string
+	DefaultVaultIDsJSON       *string
+	DefaultMemoryStoreIDsJSON *string
+	HeadVersion               int
+	ArchivedAt                *int64
+	CreatedAt                 int64
+	UpdatedAt                 int64
 }
 
 func (a agentRow) toJSON() gin.H {
@@ -102,31 +106,37 @@ func (a agentRow) toJSON() gin.H {
 	if a.WorkspaceID != nil {
 		wsID = *a.WorkspaceID
 	}
+	category := ""
+	if a.Category != nil {
+		category = *a.Category
+	}
 	out := gin.H{
-		"id":            a.AgentID,
-		"name":          a.Name,
-		"description":   desc,
-		"system":        system,
-		"model":         model,
-		"maxIters":      a.MaxIters,
-		"tools":         parseJSONRaw(deref(a.ToolsJSON)),
-		"mcpServers":    parseJSONRaw(deref(a.McpServersJSON)),
-		"skills":        parseJSONRaw(deref(a.SkillsJSON)),
-		"scope":         "user",
-		"ownerId":       a.OwnerID,
-		"createdAt":     a.CreatedAt,
-		"updatedAt":     a.UpdatedAt,
-		"workspacePath": ws,
-		"workspaceId":   nullStr(wsID),
+		"id":                    a.AgentID,
+		"name":                  a.Name,
+		"description":           desc,
+		"category":              category,
+		"system":                system,
+		"model":                 model,
+		"maxIters":              a.MaxIters,
+		"tools":                 parseJSONRaw(deref(a.ToolsJSON)),
+		"mcpServers":            parseJSONRaw(deref(a.McpServersJSON)),
+		"skills":                parseJSONRaw(deref(a.SkillsJSON)),
+		"scope":                 "user",
+		"ownerId":               a.OwnerID,
+		"createdAt":             a.CreatedAt,
+		"updatedAt":             a.UpdatedAt,
+		"workspacePath":         ws,
+		"workspaceId":           nullStr(wsID),
 		"defaultEnvironmentId":  nullStr(deref(a.DefaultEnvironmentID)),
 		"defaultVaultIds":       parseStringSlice(deref(a.DefaultVaultIDsJSON)),
 		"defaultMemoryStoreIds": parseStringSlice(deref(a.DefaultMemoryStoreIDsJSON)),
-		"version":       a.HeadVersion,
-		"archivedAt":    nullMillis(a.ArchivedAt),
+		"version":               a.HeadVersion,
+		"archivedAt":            nullMillis(a.ArchivedAt),
 	}
 	if a.MultiagentJSON != nil && *a.MultiagentJSON != "" && *a.MultiagentJSON != "null" {
 		out["multiagent"] = parseJSONRaw(*a.MultiagentJSON)
 	}
+	out["modelBinding"] = parseJSONRaw(deref(a.ModelBindingJSON))
 	return out
 }
 
@@ -143,8 +153,8 @@ func (s *Server) scanAgent(rows interface {
 	var a agentRow
 	err := rows.Scan(
 		&a.OwnerID, &a.AgentID, &a.WorkspacePath, &a.WorkspaceID, &a.Name, &a.Description,
-		&a.SysPrompt, &a.Model, &a.MaxIters, &a.ToolsJSON, &a.McpServersJSON,
-		&a.SkillsJSON, &a.MultiagentJSON,
+		&a.Category, &a.SysPrompt, &a.Model, &a.MaxIters, &a.ToolsJSON, &a.McpServersJSON,
+		&a.SkillsJSON, &a.MultiagentJSON, &a.ModelBindingJSON,
 		&a.DefaultEnvironmentID, &a.DefaultVaultIDsJSON, &a.DefaultMemoryStoreIDsJSON,
 		&a.HeadVersion, &a.ArchivedAt,
 		&a.CreatedAt, &a.UpdatedAt,
@@ -152,8 +162,8 @@ func (s *Server) scanAgent(rows interface {
 	return a, err
 }
 
-const agentSelect = `SELECT owner_id, agent_id, workspace_path, workspace_id, name, description, sys_prompt, model,
-	max_iters, tools_json, mcp_servers_json, skills_json, multiagent_json,
+const agentSelect = `SELECT owner_id, agent_id, workspace_path, workspace_id, name, description, category, sys_prompt, model,
+	max_iters, tools_json, mcp_servers_json, skills_json, multiagent_json, model_binding_json,
 	default_environment_id, default_vault_ids_json, default_memory_store_ids_json,
 	head_version, archived_at, created_at, updated_at FROM agents`
 
@@ -252,6 +262,19 @@ func (s *Server) createAgent(c *gin.Context) {
 	mcp := mustJSON(mcpAny)
 	skills := mustJSON(skillsAny)
 	multi := mustJSON(req.Multiagent)
+	model := req.Model
+	bindingJSON := ""
+	if req.ModelBinding != nil {
+		binding, berr := s.normalizeModelBinding(c.Request.Context(), owner, req.ModelBinding)
+		if berr != nil {
+			writeTextErr(c, http.StatusBadRequest, berr.Error())
+			return
+		}
+		if binding != nil {
+			bindingJSON = mustJSON(binding)
+			model = binding.Model
+		}
+	}
 	defEnv := ""
 	if req.DefaultEnvironmentID != nil {
 		defEnv = strings.TrimSpace(*req.DefaultEnvironmentID)
@@ -264,26 +287,33 @@ func (s *Server) createAgent(c *gin.Context) {
 	if req.DefaultMemoryStoreIDs != nil {
 		defMem = *req.DefaultMemoryStoreIDs
 	}
+	category := "通用"
+	if req.Category != nil {
+		category = strings.TrimSpace(*req.Category)
+		if category == "" {
+			category = "通用"
+		}
+	}
 
 	_, err := s.db.Pool.Exec(c.Request.Context(),
-		`INSERT INTO agents (owner_id, agent_id, workspace_path, workspace_id, name, description, sys_prompt, model,
-		 max_iters, tools_json, mcp_servers_json, skills_json, multiagent_json,
+		`INSERT INTO agents (owner_id, agent_id, workspace_path, workspace_id, name, description, category, sys_prompt, model,
+		 max_iters, tools_json, mcp_servers_json, skills_json, multiagent_json, model_binding_json,
 		 default_environment_id, default_vault_ids_json, default_memory_store_ids_json,
 		 head_version, created_at, updated_at)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,1,$17,$17)`,
-		owner, agentID, ws, nullStr(wsID), req.Name, nullStr(req.Description), nullStr(sysPrompt), nullStr(req.Model),
-		maxIters, tools, mcp, skills, multi,
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,1,$19,$19)`,
+		owner, agentID, ws, nullStr(wsID), req.Name, nullStr(req.Description), nullStr(category), nullStr(sysPrompt), nullStr(model),
+		maxIters, tools, mcp, skills, multi, nullStr(bindingJSON),
 		nullStr(defEnv), mustJSON(defVault), mustJSON(defMem), now)
 	if err != nil {
 		writeTextErr(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	snap := s.agentSnapshot(owner, agentID, req.Name, req.Description, sysPrompt, req.Model, maxIters,
+	snap := s.agentSnapshot(owner, agentID, req.Name, req.Description, category, sysPrompt, model, maxIters,
 		toolsAny, mcpAny, skillsAny, req.Multiagent, ws, wsID, defEnv, defVault, defMem, 1, now, now)
 	_, _ = s.db.Pool.Exec(c.Request.Context(),
 		`INSERT INTO agent_versions (owner_id, agent_id, version, snapshot_json, created_at) VALUES ($1,$2,1,$3,$4)`,
-		owner, agentID, mustJSON(snap), now)
+		owner, agentID, mustJSON(withModelBinding(snap, bindingJSON)), now)
 
 	a, err := s.loadAgent(c.Request.Context(), owner, agentID)
 	if err != nil {
@@ -300,7 +330,7 @@ func nullStr(s string) any {
 	return s
 }
 
-func (s *Server) agentSnapshot(owner, id, name, desc, system, model string, maxIters int,
+func (s *Server) agentSnapshot(owner, id, name, desc, category, system, model string, maxIters int,
 	tools, mcp, skills, multi any, ws, workspaceID, defaultEnv string, defaultVault, defaultMem []string,
 	version int, created, updated int64) gin.H {
 	if defaultVault == nil {
@@ -310,14 +340,14 @@ func (s *Server) agentSnapshot(owner, id, name, desc, system, model string, maxI
 		defaultMem = []string{}
 	}
 	return gin.H{
-		"id": id, "name": name, "description": desc, "system": system, "model": model,
+		"id": id, "name": name, "description": desc, "category": category, "system": system, "model": model,
 		"maxIters": maxIters, "tools": tools, "mcpServers": mcp, "skills": skills,
 		"multiagent": multi, "scope": "user", "ownerId": owner, "workspacePath": ws,
-		"workspaceId":             nullStr(workspaceID),
-		"defaultEnvironmentId":    nullStr(defaultEnv),
-		"defaultVaultIds":         defaultVault,
-		"defaultMemoryStoreIds":   defaultMem,
-		"version":                 version, "createdAt": created, "updatedAt": updated,
+		"workspaceId":           nullStr(workspaceID),
+		"defaultEnvironmentId":  nullStr(defaultEnv),
+		"defaultVaultIds":       defaultVault,
+		"defaultMemoryStoreIds": defaultMem,
+		"version":               version, "createdAt": created, "updatedAt": updated,
 	}
 }
 
@@ -424,6 +454,28 @@ func (s *Server) updateAgent(c *gin.Context) {
 	if req.Multiagent == nil && a.MultiagentJSON != nil {
 		multi = *a.MultiagentJSON
 	}
+	// modelBinding: omitted keeps the stored binding; an empty object clears it.
+	// A live binding is authoritative for the mirrored model column.
+	model := req.Model
+	bindingJSON := deref(a.ModelBindingJSON)
+	if req.ModelBinding != nil {
+		binding, berr := s.normalizeModelBinding(c.Request.Context(), owner, req.ModelBinding)
+		if berr != nil {
+			writeTextErr(c, http.StatusBadRequest, berr.Error())
+			return
+		}
+		bindingJSON = ""
+		if binding != nil {
+			bindingJSON = mustJSON(binding)
+		}
+	}
+	if binding := parseJSONRaw(bindingJSON); binding != nil {
+		if m, ok := binding.(map[string]any); ok {
+			if bound := strings.TrimSpace(stringField(m, "model")); bound != "" {
+				model = bound
+			}
+		}
+	}
 	defEnv := deref(a.DefaultEnvironmentID)
 	if req.DefaultEnvironmentID != nil {
 		defEnv = strings.TrimSpace(*req.DefaultEnvironmentID)
@@ -442,27 +494,31 @@ func (s *Server) updateAgent(c *gin.Context) {
 			defMem = []string{}
 		}
 	}
+	category := deref(a.Category)
+	if req.Category != nil {
+		category = strings.TrimSpace(*req.Category)
+	}
 
 	_, err = s.db.Pool.Exec(c.Request.Context(),
-		`UPDATE agents SET name=$1, description=$2, sys_prompt=$3, model=$4, max_iters=$5,
-		 tools_json=$6, mcp_servers_json=$7, skills_json=$8, multiagent_json=$9,
-		 workspace_path=$10, workspace_id=$11,
-		 default_environment_id=$12, default_vault_ids_json=$13, default_memory_store_ids_json=$14,
-		 head_version=$15, updated_at=$16
-		 WHERE owner_id=$17 AND agent_id=$18`,
-		req.Name, nullStr(req.Description), nullStr(sysPrompt), nullStr(req.Model), maxIters,
-		tools, mcp, skills, multi, nullStr(ws), nullStr(wsID),
+		`UPDATE agents SET name=$1, description=$2, category=$3, sys_prompt=$4, model=$5, max_iters=$6,
+		 tools_json=$7, mcp_servers_json=$8, skills_json=$9, multiagent_json=$10,
+		 model_binding_json=$11, workspace_path=$12, workspace_id=$13,
+		 default_environment_id=$14, default_vault_ids_json=$15, default_memory_store_ids_json=$16,
+		 head_version=$17, updated_at=$18
+		 WHERE owner_id=$19 AND agent_id=$20`,
+		req.Name, nullStr(req.Description), nullStr(category), nullStr(sysPrompt), nullStr(model), maxIters,
+		tools, mcp, skills, multi, nullStr(bindingJSON), nullStr(ws), nullStr(wsID),
 		nullStr(defEnv), mustJSON(defVault), mustJSON(defMem),
 		newVer, now, owner, agentID)
 	if err != nil {
 		writeTextErr(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	snap := s.agentSnapshot(owner, agentID, req.Name, req.Description, sysPrompt, req.Model, maxIters,
+	snap := s.agentSnapshot(owner, agentID, req.Name, req.Description, category, sysPrompt, model, maxIters,
 		toolsAny, mcpAny, skillsAny, req.Multiagent, ws, wsID, defEnv, defVault, defMem, newVer, a.CreatedAt, now)
 	_, _ = s.db.Pool.Exec(c.Request.Context(),
 		`INSERT INTO agent_versions (owner_id, agent_id, version, snapshot_json, created_at) VALUES ($1,$2,$3,$4,$5)`,
-		owner, agentID, newVer, mustJSON(snap), now)
+		owner, agentID, newVer, mustJSON(withModelBinding(snap, bindingJSON)), now)
 
 	out, err := s.loadAgent(c.Request.Context(), owner, agentID)
 	if err != nil {

@@ -100,14 +100,14 @@ func skillInfoFromDir(dir, dirName string) gin.H {
 		return nil
 	})
 	out := gin.H{
-		"dirName":        dirName,
-		"name":           name,
-		"description":    nullStr(desc),
-		"sizeBytes":      size,
-		"resourceCount":  resourceCount,
-		"hasReferences":  hasRefs,
-		"hasScripts":     hasScripts,
-		"origin":         "custom",
+		"dirName":       dirName,
+		"name":          name,
+		"description":   nullStr(desc),
+		"sizeBytes":     size,
+		"resourceCount": resourceCount,
+		"hasReferences": hasRefs,
+		"hasScripts":    hasScripts,
+		"origin":        "custom",
 	}
 	return out
 }
@@ -454,14 +454,14 @@ func (s *Server) cloneAgent(c *gin.Context) {
 		wsID = *src.WorkspaceID
 	}
 	_, err = s.db.Pool.Exec(c.Request.Context(),
-		`INSERT INTO agents (owner_id, agent_id, workspace_path, workspace_id, name, description, sys_prompt, model,
-		 max_iters, tools_json, mcp_servers_json, skills_json, multiagent_json,
+		`INSERT INTO agents (owner_id, agent_id, workspace_path, workspace_id, name, description, category, sys_prompt, model,
+		 max_iters, tools_json, mcp_servers_json, skills_json, multiagent_json, model_binding_json,
 		 default_environment_id, default_vault_ids_json, default_memory_store_ids_json,
 		 head_version, created_at, updated_at)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,1,$17,$17)`,
-		owner, newID, dstWS, nullStr(wsID), name, src.Description, src.SysPrompt, src.Model,
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,1,$19,$19)`,
+		owner, newID, dstWS, nullStr(wsID), name, src.Description, src.Category, src.SysPrompt, src.Model,
 		maxIters, deref(src.ToolsJSON), deref(src.McpServersJSON), deref(src.SkillsJSON),
-		deref(src.MultiagentJSON),
+		deref(src.MultiagentJSON), src.ModelBindingJSON,
 		src.DefaultEnvironmentID, src.DefaultVaultIDsJSON, src.DefaultMemoryStoreIDsJSON,
 		now)
 	if err != nil {
@@ -474,13 +474,13 @@ func (s *Server) cloneAgent(c *gin.Context) {
 		`SELECT snapshot_json FROM agent_versions WHERE owner_id=$1 AND agent_id=$2 AND version=$3`,
 		owner, srcID, src.HeadVersion).Scan(&snap)
 	if err != nil || snap == "" {
-		snap = mustJSON(s.agentSnapshot(owner, newID, name, deref(src.Description), deref(src.SysPrompt),
+		snap = mustJSON(withModelBinding(s.agentSnapshot(owner, newID, name, deref(src.Description), deref(src.Category), deref(src.SysPrompt),
 			deref(src.Model), maxIters, parseJSONRaw(deref(src.ToolsJSON)), parseJSONRaw(deref(src.McpServersJSON)),
 			parseJSONRaw(deref(src.SkillsJSON)), parseJSONRaw(deref(src.MultiagentJSON)), dstWS, wsID,
 			deref(src.DefaultEnvironmentID),
 			parseStringSlice(deref(src.DefaultVaultIDsJSON)),
 			parseStringSlice(deref(src.DefaultMemoryStoreIDsJSON)),
-			1, now, now))
+			1, now, now), deref(src.ModelBindingJSON)))
 	} else {
 		var m map[string]any
 		if jsonErr := jsonUnmarshal(snap, &m); jsonErr == nil {

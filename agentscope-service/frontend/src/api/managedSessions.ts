@@ -322,3 +322,8 @@ export async function postToolConfirmation(
 export async function postUserMessage(sessionId: string, text: string): Promise<SessionEvent[]> {
   return postEvents(sessionId, [{ type: 'user.message', payload: { text } }]);
 }
+
+/** Interrupt the in-flight turn via inbound batch event. */
+export async function postInterrupt(sessionId: string): Promise<SessionEvent[]> {
+  return postEvents(sessionId, [{ type: 'user.interrupt', payload: {} }]);
+}

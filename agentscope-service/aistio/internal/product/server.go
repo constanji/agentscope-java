@@ -68,6 +68,19 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 	if len(cfg.JWTSecret) < 32 {
 		return nil, fmt.Errorf("jwt secret must be at least 32 characters")
 	}
+	requireVaultKey := cfg.RequireVaultMasterKey || os.Getenv("BUILDER_VAULT_REQUIRE_MASTER_KEY") == "1"
+	profiles := strings.ToLower(os.Getenv("SPRING_PROFILES_ACTIVE")) + "," + strings.ToLower(os.Getenv("ENV"))
+	if strings.Contains(profiles, "prod") {
+		requireVaultKey = true
+	}
+	if requireVaultKey && strings.TrimSpace(cfg.VaultMasterKey) == "" {
+		return nil, fmt.Errorf("BUILDER_VAULT_MASTER_KEY is required in production")
+	}
+	if strings.TrimSpace(cfg.VaultMasterKey) == "" {
+		// Development fallback is retained for existing local setups, but make it
+		// visible so operators do not mistake the JWT secret for a vault key.
+		fmt.Fprintln(os.Stderr, "WARN: BUILDER_VAULT_MASTER_KEY is unset; using JWT secret for vault encryption")
+	}
 	if err := os.MkdirAll(cfg.WorkspaceRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("workspace root: %w", err)
 	}
@@ -106,6 +119,7 @@ func (s *Server) Register(r gin.IRouter) {
 	s.registerAuth(r)
 	s.registerAgents(r)
 	s.registerAgentExtras(r)
+	s.registerAgentMcp(r)
 	s.registerWorkspace(r)
 	s.registerWorkspaces(r)
 	s.registerMarketplaces(r)
@@ -115,6 +129,8 @@ func (s *Server) Register(r gin.IRouter) {
 	s.registerSessions(r)
 	s.registerMemory(r)
 	s.registerVaults(r)
+	s.registerCredentials(r)
+	s.registerModels(r)
 	s.registerDeployments(r)
 	s.registerFiles(r)
 	s.registerInternal(r)

@@ -288,6 +288,18 @@ CREATE INDEX IF NOT EXISTS idx_marketplaces_owner ON marketplaces (owner_id);
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS default_environment_id TEXT;
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS default_vault_ids_json TEXT;
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS default_memory_store_ids_json TEXT;
+
+-- Durable model selection: which credential + upstream model an agent calls.
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS model_binding_json TEXT;
+
+-- Marketplace category label (e.g. 通用 / 合同审核); empty means unset.
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS category TEXT;
+
+-- Role marker for implicit vaults the credential facade creates on demand.
+-- The partial unique index keeps getOrCreateDefaultVault at one live vault per
+-- (owner, role) even when two requests race.
+ALTER TABLE vaults ADD COLUMN IF NOT EXISTS default_role TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vaults_owner_default_role ON vaults (owner_id, default_role) WHERE default_role IS NOT NULL AND archived_at IS NULL;
 `
 
 func migrate(ctx context.Context, db *DB) error {

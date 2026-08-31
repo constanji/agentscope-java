@@ -78,7 +78,8 @@ public class AgentVersionService {
                 entry.groupChatRequireMention(),
                 entry.skillRepositories(),
                 entry.sandboxMode(),
-                entry.sandboxScope());
+                entry.sandboxScope(),
+                null);
     }
 
     /** Builds a snapshot from a persisted agent entity. Used as a fallback when no version row
@@ -100,7 +101,8 @@ public class AgentVersionService {
                 entity.getGroupChatRequireMention(),
                 readSkillRepositories(entity.getSkillRepositoriesJson()),
                 entity.getSandboxMode(),
-                entity.getSandboxScope());
+                entity.getSandboxScope(),
+                null);
     }
 
     /** Serializes a snapshot to JSON. */

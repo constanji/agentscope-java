@@ -48,7 +48,9 @@ services:
       - db-data:/var/lib/postgresql/data
       - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/01-schemas.sql:ro
     ports:
-      - "5432:5432"
+      # Keep the container-side PostgreSQL port unchanged; 5432 may be used by
+      # a developer's local database, so expose this stack on 5433 instead.
+      - "5433:5432"
 
   control:
     build:
@@ -82,7 +84,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile.plane
       args:
-        JAR_FILE: service-dataplane/target/service-dataplane-2.0.1-SNAPSHOT.jar
+        JAR_FILE: service-dataplane/target/service-dataplane-2.0.3-SNAPSHOT.jar
     environment:
       << : *builder-env
       SERVER_PORT: 8082
@@ -100,7 +102,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile.plane
       args:
-        JAR_FILE: service-scheduler/target/service-scheduler-2.0.1-SNAPSHOT.jar
+        JAR_FILE: service-scheduler/target/service-scheduler-2.0.3-SNAPSHOT.jar
     environment:
       << : *builder-env
       SERVER_PORT: 8083
@@ -118,7 +120,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile.plane
       args:
-        JAR_FILE: service-gateway/target/service-gateway-2.0.1-SNAPSHOT.jar
+        JAR_FILE: service-gateway/target/service-gateway-2.0.3-SNAPSHOT.jar
     environment:
       SERVER_PORT: 8080
       BUILDER_CONTROL_URL: http://control:8081

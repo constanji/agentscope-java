@@ -19,6 +19,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agentscope.builder.control.ControlPlaneClient;
 import io.agentscope.builder.control.SessionResolveResult;
 import io.agentscope.builder.runtime.config.SkillRepositorySupport;
+import io.agentscope.builder.web.catalog.spec.AgentModelBinding;
 import io.agentscope.builder.web.catalog.spec.AgentSpecCodec;
 import io.agentscope.builder.web.catalog.spec.AgentSpecTypes.AgentToolset;
 import io.agentscope.builder.web.catalog.spec.AgentSpecTypes.McpServerSpec;
@@ -27,6 +28,7 @@ import io.agentscope.builder.web.managed.AgentVersionSnapshot;
 import io.agentscope.builder.web.managed.EnvironmentSpecFactory;
 import io.agentscope.builder.web.managed.ManagedSessionDto;
 import io.agentscope.builder.web.managed.MemoryMountService;
+import io.agentscope.builder.web.managed.ModelBindingResolver;
 import io.agentscope.builder.web.managed.SessionAgentBuildSpec;
 import io.agentscope.builder.web.managed.SessionResourceMountService;
 import io.agentscope.builder.web.managed.VaultCredentialResolver;
@@ -92,6 +94,7 @@ public class HarnessAgentBuildService {
     private final ToolConfirmationMiddleware toolConfirmationMiddleware;
     private final MemoryMountService memoryMountService;
     private final VaultCredentialResolver vaultCredentialResolver;
+    private final ModelBindingResolver modelBindingResolver;
     private final AgentStateStore agentStateStore;
     private final SessionResourceMountService sessionResourceMountService;
     private final DefinitionStore definitionStore;
@@ -111,6 +114,7 @@ public class HarnessAgentBuildService {
             @Lazy ToolConfirmationMiddleware toolConfirmationMiddleware,
             MemoryMountService memoryMountService,
             VaultCredentialResolver vaultCredentialResolver,
+            ModelBindingResolver modelBindingResolver,
             AgentStateStore agentStateStore,
             SessionResourceMountService sessionResourceMountService,
             DefinitionStore definitionStore,
@@ -123,6 +127,7 @@ public class HarnessAgentBuildService {
         this.toolConfirmationMiddleware = toolConfirmationMiddleware;
         this.memoryMountService = memoryMountService;
         this.vaultCredentialResolver = vaultCredentialResolver;
+        this.modelBindingResolver = modelBindingResolver;
         this.agentStateStore = agentStateStore;
         this.sessionResourceMountService = sessionResourceMountService;
         this.definitionStore = definitionStore;
@@ -221,12 +226,12 @@ public class HarnessAgentBuildService {
         String name = snapshot.name() != null ? snapshot.name() : agentId;
         String description = snapshot.description();
         String sysPrompt = snapshot.system();
-        String modelName = snapshot.model();
         Integer maxIters = snapshot.maxIters();
         var skillRepos = snapshot.skillRepositories();
+        Map<String, Object> overrides = Map.of();
 
         if (spec.overridesJson() != null && !spec.overridesJson().isBlank()) {
-            Map<String, Object> overrides = parseOverrides(spec.overridesJson());
+            overrides = parseOverrides(spec.overridesJson());
             if (overrides.get("name") instanceof String s) {
                 name = s;
             }
@@ -238,9 +243,6 @@ public class HarnessAgentBuildService {
             } else if (overrides.get("sysPrompt") instanceof String s) {
                 // legacy override key — prefer "system"
                 sysPrompt = s;
-            }
-            if (overrides.get("model") instanceof String s) {
-                modelName = s;
             }
             if (overrides.get("maxIters") instanceof Number n) {
                 maxIters = n.intValue();
@@ -270,11 +272,29 @@ public class HarnessAgentBuildService {
         if (maxIters != null) {
             b.maxIters(maxIters);
         }
-        // Model: prefer per-agent override, fall back to the data-plane default model.
-        if (modelName != null && !modelName.isBlank()) {
-            b.model(modelName);
-        } else if (model != null) {
-            b.model(model);
+        // Model: Session override modelBinding > Agent snapshot modelBinding > env default.
+        AgentModelBinding binding = modelBindingResolver.resolveBinding(snapshot, overrides);
+        try {
+            Model resolvedModel = modelBindingResolver.resolveModel(session.ownerId(), binding);
+            if (resolvedModel != null) {
+                b.model(resolvedModel);
+            } else if (model != null) {
+                b.model(model);
+            }
+        } catch (ResponseStatusException ex) {
+            log.warn(
+                    "Model binding resolve failed session={} owner={}: {}",
+                    session.id(),
+                    session.ownerId(),
+                    ex.getReason());
+            if (model != null
+                    && (binding == null
+                            || binding.credentialId() == null
+                            || binding.credentialId().isBlank())) {
+                b.model(model);
+            } else {
+                throw ex;
+            }
         }
         b.workspace(workspace);
         b.stateStore(agentStateStore);

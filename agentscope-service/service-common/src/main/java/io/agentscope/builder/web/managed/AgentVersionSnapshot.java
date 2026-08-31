@@ -18,6 +18,7 @@ package io.agentscope.builder.web.managed;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.agentscope.builder.runtime.config.SkillRepositoryConfigEntry;
+import io.agentscope.builder.web.catalog.spec.AgentModelBinding;
 import io.agentscope.builder.web.catalog.spec.AgentSpecTypes.AgentToolset;
 import io.agentscope.builder.web.catalog.spec.AgentSpecTypes.McpServerSpec;
 import io.agentscope.builder.web.catalog.spec.AgentSpecTypes.MultiagentSpec;
@@ -50,4 +51,6 @@ public record AgentVersionSnapshot(
         Boolean groupChatRequireMention,
         List<SkillRepositoryConfigEntry> skillRepositories,
         String sandboxMode,
-        String sandboxScope) {}
+        String sandboxScope,
+        /** Optional LLM endpoint binding; see {@link AgentModelBinding}. */
+        AgentModelBinding modelBinding) {}

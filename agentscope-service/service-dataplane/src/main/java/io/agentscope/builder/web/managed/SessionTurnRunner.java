@@ -159,7 +159,7 @@ public class SessionTurnRunner {
                                         "Managed session turn failed: sessionId={}, error={}",
                                         session.id(),
                                         ex.getMessage());
-                                failTurn(session, ex, "turn_failed");
+                                failTurn(session, ex, modelErrorCode(ex, "turn_failed"));
                             } finally {
                                 activeTurnLeases.remove(session.id(), lease);
                                 lease.close();
@@ -296,7 +296,7 @@ public class SessionTurnRunner {
             done.await();
             Throwable error = errorRef.get();
             if (error != null) {
-                failTurn(session, error, "model_call_failed");
+                failTurn(session, error, modelErrorCode(error, "model_call_failed"));
                 if (error instanceof RuntimeException re) {
                     throw re;
                 }
@@ -346,6 +346,29 @@ public class SessionTurnRunner {
         sessionService.updateStatus(
                 session.ownerId(), session.id(), DataSessionService.STATUS_TERMINATED, stopReason);
         handsLeaseService.release(session.id());
+    }
+
+    private static String modelErrorCode(Throwable error, String fallback) {
+        Throwable current = error;
+        while (current != null) {
+            if (current instanceof org.springframework.web.server.ResponseStatusException rse) {
+                String reason = rse.getReason();
+                if (reason != null) {
+                    for (String candidate :
+                            new String[] {
+                                "model_credential_unavailable",
+                                "model_provider_unsupported",
+                                "model_ssrf_blocked",
+                                "model_unavailable",
+                                "model_upstream_error"
+                            }) {
+                        if (reason.contains(candidate)) return candidate;
+                    }
+                }
+            }
+            current = current.getCause();
+        }
+        return fallback;
     }
 
     /**

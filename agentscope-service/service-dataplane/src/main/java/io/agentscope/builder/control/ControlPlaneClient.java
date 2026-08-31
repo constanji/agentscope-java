@@ -348,6 +348,58 @@ public class ControlPlaneClient {
         }
     }
 
+    /**
+     * Resolves a single vault credential (plaintext secret) for LLM construction. Must only be
+     * called plane-to-plane; Gateway rejects {@code /api/internal/**}.
+     */
+    public CredentialSecret resolveCredential(String ownerId, String credentialId) {
+        try {
+            Map<String, Object> req = new LinkedHashMap<>();
+            req.put("ownerId", ownerId);
+            req.put("credentialId", credentialId);
+            String body =
+                    webClient
+                            .post()
+                            .uri("/api/internal/credentials/resolve")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .headers(internalHeaders(ownerId))
+                            .bodyValue(req)
+                            .retrieve()
+                            .bodyToMono(String.class)
+                            .block();
+            CredentialSecret secret =
+                    body == null || body.isBlank()
+                            ? null
+                            : objectMapper.readValue(body, CredentialSecret.class);
+            if (secret == null || secret.secret() == null || secret.secret().isBlank()) {
+                throw new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "model_credential_unavailable: " + credentialId);
+            }
+            return secret;
+        } catch (ResponseStatusException ex) {
+            throw ex;
+        } catch (WebClientResponseException ex) {
+            if (ex.getStatusCode().value() == HttpStatus.NOT_FOUND.value()) {
+                throw new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "model_credential_unavailable: " + credentialId);
+            }
+            throw mapWebClientError(ex, "model_credential_unavailable: " + credentialId);
+        } catch (Exception ex) {
+            log.warn(
+                    "resolveCredential failed for owner={} id={}: {}",
+                    ownerId,
+                    credentialId,
+                    ex.getMessage());
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY, "model_credential_unavailable: " + ex.getMessage(), ex);
+        }
+    }
+
+    /** Internal credential resolve payload (contains plaintext secret). */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record CredentialSecret(
+            String id, String vaultId, String type, String label, String baseUrl, String secret) {}
+
     private Consumer<HttpHeaders> internalHeaders(String actingUserId) {
         return headers -> {
             headers.set(InternalTokenAuthFilter.INTERNAL_TOKEN_HEADER, internalToken);

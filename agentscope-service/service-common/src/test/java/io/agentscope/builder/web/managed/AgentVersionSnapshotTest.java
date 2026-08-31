@@ -38,6 +38,10 @@ class AgentVersionSnapshotTest {
                   "description": "d",
                   "system": "you are demo",
                   "model": "qwen-max",
+                  "modelBinding": {
+                    "credentialId": "cred_1",
+                    "model": "qwen-max"
+                  },
                   "maxIters": 20,
                   "tools": [],
                   "mcpServers": [],
@@ -60,6 +64,9 @@ class AgentVersionSnapshotTest {
 
         assertThat(snapshot.name()).isEqualTo("demo");
         assertThat(snapshot.model()).isEqualTo("qwen-max");
+        assertThat(snapshot.modelBinding()).isNotNull();
+        assertThat(snapshot.modelBinding().credentialId()).isEqualTo("cred_1");
+        assertThat(snapshot.modelBinding().model()).isEqualTo("qwen-max");
         assertThat(snapshot.maxIters()).isEqualTo(20);
         assertThat(snapshot.tools()).isEmpty();
     }

@@ -90,7 +90,8 @@ public final class AgentSpecTypes {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record SkillRef(String type, String name, String id, String version) {}
+    public record SkillRef(
+            String type, String name, String id, String version, String workspaceId) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonIgnoreProperties(ignoreUnknown = true)

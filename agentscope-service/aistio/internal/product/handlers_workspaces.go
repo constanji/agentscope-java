@@ -195,7 +195,7 @@ func (s *Server) rematerializeLinkedAgents(ctx context.Context, owner, workspace
 		if err != nil {
 			continue
 		}
-		snap := s.agentSnapshot(owner, a.AgentID, a.Name, desc, sys, model, maxIters,
+		snap := s.agentSnapshot(owner, a.AgentID, a.Name, desc, deref(a.Category), sys, model, maxIters,
 			mat.Tools, mat.McpServers, mat.Skills, parseJSONRaw(multi), ws, workspaceID,
 			deref(a.DefaultEnvironmentID),
 			parseStringSlice(deref(a.DefaultVaultIDsJSON)),
@@ -653,7 +653,7 @@ func (s *Server) wsPutSkill(c *gin.Context) {
 		}
 	}
 	if !found {
-		arr = append(arr, gin.H{"type": "workspace", "name": name})
+		arr = append(arr, gin.H{"type": "workspace", "name": name, "workspaceId": id})
 		_, _ = s.db.Pool.Exec(c.Request.Context(),
 			`UPDATE workspaces SET skills_json=$1, head_version=head_version+1, updated_at=$2
 			 WHERE owner_id=$3 AND workspace_id=$4`,

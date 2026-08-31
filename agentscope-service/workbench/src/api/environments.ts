@@ -39,6 +39,14 @@ export async function listEnvironments(): Promise<Environment[]> {
   return res.json();
 }
 
+export async function getEnvironment(id: string): Promise<Environment> {
+  const res = await fetch(`/api/environments/${encodeURIComponent(id)}`, {
+    headers: authHeaders(),
+  });
+  if (!res.ok) throw await readApiError(res, 'Failed to load environment');
+  return res.json();
+}
+
 export async function createEnvironment(req: CreateEnvironmentRequest): Promise<Environment> {
   const res = await fetch('/api/environments', {
     method: 'POST',

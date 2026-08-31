@@ -110,6 +110,7 @@ export function useWorkbenchMessages(sessionId: string | null) {
         return;
       }
 
+      if (cancelled) return;
       stream = streamEvents(
         sessionId,
         (event) => {
@@ -131,11 +132,16 @@ export function useWorkbenchMessages(sessionId: string | null) {
           getAfter: () => (lastSeqRef.current > 0 ? lastSeqRef.current : undefined),
         },
       );
+      if (cancelled) {
+        stream.close();
+        stream = null;
+      }
     })();
 
     return () => {
       cancelled = true;
       stream?.close();
+      stream = null;
     };
   }, [sessionId, applyEvents, ingest]);
 

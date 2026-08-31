@@ -188,7 +188,7 @@ public final class AgentSpecCodec {
             if (n == null || n.isBlank()) {
                 continue;
             }
-            out.add(new SkillRef(AgentSpecTypes.SKILL_WORKSPACE, n, null, null));
+            out.add(new SkillRef(AgentSpecTypes.SKILL_WORKSPACE, n, null, null, null));
         }
         return out;
     }

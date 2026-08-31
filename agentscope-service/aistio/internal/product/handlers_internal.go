@@ -41,6 +41,7 @@ func (s *Server) registerInternal(r gin.IRouter) {
 	r.POST("/api/internal/environments/:id/verify-key", s.internalVerifyEnvironmentKey)
 	r.GET("/api/internal/agents/:ownerId/:agentId/versions/:version", s.internalGetAgentVersion)
 	r.POST("/api/internal/vaults/resolve", s.internalResolveVaults)
+	r.POST("/api/internal/credentials/resolve", s.internalResolveCredential)
 	r.GET("/api/internal/memory-stores/:id/mount", s.internalMemoryMount)
 	r.POST("/api/internal/deployments/:id/fire", s.internalFireDeployment)
 	r.GET("/api/internal/channels/config", s.internalChannelsConfig)
@@ -473,6 +474,37 @@ func (s *Server) internalResolveVaults(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"credentials": creds})
+}
+
+// internalResolveCredential hands the data plane the plaintext secret for one
+// credential. It is the only route that returns a secret, which is why it lives
+// behind the internal token and still requires an explicit ownerId: the lookup
+// is owner-scoped, so a session cannot borrow another user's credential by id.
+func (s *Server) internalResolveCredential(c *gin.Context) {
+	var req struct {
+		OwnerID      string `json:"ownerId"`
+		CredentialID string `json:"credentialId"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil ||
+		strings.TrimSpace(req.OwnerID) == "" || strings.TrimSpace(req.CredentialID) == "" {
+		writeErr(c, http.StatusBadRequest, "ownerId and credentialId required")
+		return
+	}
+	cred, secret, err := s.resolveCredentialSecret(c.Request.Context(),
+		strings.TrimSpace(req.OwnerID), strings.TrimSpace(req.CredentialID))
+	if err != nil {
+		writeErr(c, http.StatusNotFound, "credential not found")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"id":      cred.CredentialID,
+		"vaultId": cred.VaultID,
+		"type":    cred.Type,
+		"label":   cred.Label,
+		"target":  cred.Target,
+		"baseUrl": nullStr(cred.effectiveBaseURL()),
+		"secret":  secret,
+	})
 }
 
 func (s *Server) buildMemoryMount(ctx context.Context, storeID string) (gin.H, error) {
