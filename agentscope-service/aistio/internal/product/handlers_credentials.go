@@ -117,6 +117,7 @@ type credentialRow struct {
 	Target       string
 	Ciphertext   []byte
 	CreatedAt    int64
+	ModelsJSON   *string
 }
 
 // effectiveBaseURL is the URL a client should call for this credential, or ""
@@ -166,17 +167,51 @@ func (s *Server) toSummary(r credentialRow) gin.H {
 		"baseUrl":      r.reportedBaseURL(),
 		"hasSecret":    hasSecret,
 		"maskedSecret": masked,
+		"models":       r.savedModels(),
 		"createdAt":    r.CreatedAt,
 		"updatedAt":    r.CreatedAt,
 	}
 }
 
-const credentialSelect = `SELECT c.credential_id, c.vault_id, c.type, c.label, c.target, c.ciphertext, c.created_at
+func (r credentialRow) savedModels() []string {
+	if r.ModelsJSON == nil {
+		return []string{}
+	}
+	return normalizeCredentialModels(parseStringSlice(*r.ModelsJSON))
+}
+
+const maxCredentialModels = 128
+const maxCredentialModelLen = 200
+
+func normalizeCredentialModels(in []string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(in))
+	for _, m := range in {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		if len(m) > maxCredentialModelLen {
+			m = m[:maxCredentialModelLen]
+		}
+		if _, ok := seen[m]; ok {
+			continue
+		}
+		seen[m] = struct{}{}
+		out = append(out, m)
+		if len(out) >= maxCredentialModels {
+			break
+		}
+	}
+	return out
+}
+
+const credentialSelect = `SELECT c.credential_id, c.vault_id, c.type, c.label, c.target, c.ciphertext, c.created_at, c.models_json
 	FROM vault_credentials c JOIN vaults v ON v.vault_id = c.vault_id`
 
 func scanCredential(sc interface{ Scan(dest ...any) error }) (credentialRow, error) {
 	var r credentialRow
-	err := sc.Scan(&r.CredentialID, &r.VaultID, &r.Type, &r.Label, &r.Target, &r.Ciphertext, &r.CreatedAt)
+	err := sc.Scan(&r.CredentialID, &r.VaultID, &r.Type, &r.Label, &r.Target, &r.Ciphertext, &r.CreatedAt, &r.ModelsJSON)
 	return r, err
 }
 
@@ -294,9 +329,10 @@ type credentialCreateReq struct {
 }
 
 type credentialPatchReq struct {
-	Label   *string `json:"label"`
-	BaseURL *string `json:"baseUrl"`
-	Secret  *string `json:"secret"`
+	Label   *string   `json:"label"`
+	BaseURL *string   `json:"baseUrl"`
+	Secret  *string   `json:"secret"`
+	Models  *[]string `json:"models"`
 }
 
 // credentialTarget maps the facade's baseUrl onto vault_credentials.target.
@@ -360,9 +396,9 @@ func (s *Server) createCredentialFacade(c *gin.Context) {
 	id := shortID("cred_")
 	now := nowMillis()
 	if _, err := s.db.Pool.Exec(c.Request.Context(),
-		`INSERT INTO vault_credentials (credential_id, vault_id, type, label, target, ciphertext, created_at)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-		id, vaultID, req.Type, req.Label, target, ct, now); err != nil {
+		`INSERT INTO vault_credentials (credential_id, vault_id, type, label, target, ciphertext, models_json, created_at)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		id, vaultID, req.Type, req.Label, target, ct, "[]", now); err != nil {
 		writeTextErr(c, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -433,15 +469,23 @@ func (s *Server) patchCredentialFacade(c *gin.Context) {
 			}
 		}
 	}
+	modelsJSON := deref(cred.ModelsJSON)
+	if modelsJSON == "" {
+		modelsJSON = "[]"
+	}
+	if req.Models != nil {
+		modelsJSON = mustJSON(normalizeCredentialModels(*req.Models))
+	}
 	if _, err := s.db.Pool.Exec(c.Request.Context(),
-		`UPDATE vault_credentials SET label=$1, target=$2, ciphertext=$3 WHERE credential_id=$4`,
-		label, target, ct, cred.CredentialID); err != nil {
+		`UPDATE vault_credentials SET label=$1, target=$2, ciphertext=$3, models_json=$4 WHERE credential_id=$5`,
+		label, target, ct, modelsJSON, cred.CredentialID); err != nil {
 		writeTextErr(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	cred.Label = label
 	cred.Target = target
 	cred.Ciphertext = ct
+	cred.ModelsJSON = &modelsJSON
 	c.JSON(http.StatusOK, s.toSummary(cred))
 }
 
@@ -484,7 +528,12 @@ func (s *Server) validateCredentialFacade(c *gin.Context) {
 		if baseURL == "" {
 			checks["endpoint"] = "skipped"
 		} else if models, ferr := s.fetchUpstreamModels(c.Request.Context(), baseURL, secret); ferr != nil {
-			checks["endpoint"] = "unreachable: " + ferr.Error()
+			msg := ferr.Error()
+			if strings.Contains(msg, "authentication failed") {
+				checks["endpoint"] = "unauthorized: " + msg
+			} else {
+				checks["endpoint"] = "unreachable: " + msg
+			}
 			ok = false
 		} else {
 			checks["endpoint"] = "ok"

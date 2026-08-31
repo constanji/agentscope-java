@@ -82,29 +82,104 @@ func (s *Server) normalizeModelBinding(ctx context.Context, owner string, raw an
 		return nil, nil
 	}
 	credID := strings.TrimSpace(stringField(m, "credentialId"))
+	model := strings.TrimSpace(stringField(m, "model"))
 	if credID == "" {
-		return nil, nil
+		if model == "" {
+			return nil, nil
+		}
+		if inferred := s.inferModelBinding(ctx, owner, model); inferred != nil {
+			inferred.Parameters = sanitizeModelBindingParameters(paramsOf(m))
+			return inferred, nil
+		}
+		return nil, fmt.Errorf("modelBinding.credentialId required")
 	}
 	cred, err := s.loadOwnedCredential(ctx, owner, credID)
 	if err != nil {
 		return nil, fmt.Errorf("modelBinding.credentialId not found")
 	}
-	model := strings.TrimSpace(stringField(m, "model"))
 	if model == "" {
 		return nil, fmt.Errorf("modelBinding.model required")
 	}
-	params, _ := m["parameters"].(map[string]any)
 	return &AgentModelBinding{
 		CredentialID: cred.CredentialID,
 		Provider:     cred.Type,
 		Model:        model,
-		Parameters:   sanitizeModelBindingParameters(params),
+		Parameters:   sanitizeModelBindingParameters(paramsOf(m)),
 	}, nil
+}
+
+func paramsOf(m map[string]any) map[string]any {
+	params, _ := m["parameters"].(map[string]any)
+	return params
 }
 
 func stringField(m map[string]any, key string) string {
 	v, _ := m[key].(string)
 	return v
+}
+
+// inferModelBinding finds an owned credential that lists model in its saved
+// catalog. Used when a snapshot only stored the model id (no credentialId).
+func (s *Server) inferModelBinding(ctx context.Context, owner, model string) *AgentModelBinding {
+	model = strings.TrimSpace(model)
+	if owner == "" || model == "" {
+		return nil
+	}
+	rows, err := s.db.Pool.Query(ctx,
+		credentialSelect+` WHERE v.owner_id=$1 AND v.archived_at IS NULL ORDER BY c.created_at ASC`,
+		owner)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r, serr := scanCredential(rows)
+		if serr != nil {
+			continue
+		}
+		for _, listed := range r.savedModels() {
+			if listed == model {
+				return &AgentModelBinding{
+					CredentialID: r.CredentialID,
+					Provider:     r.Type,
+					Model:        model,
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// ensureSnapshotModelBinding fills a missing credentialId on the version
+// snapshot so pinned sessions still resolve OpenAI-compatible endpoints.
+func (s *Server) ensureSnapshotModelBinding(ctx context.Context, owner, agentID string, snap any) any {
+	m, ok := snap.(map[string]any)
+	if !ok {
+		return snap
+	}
+	if mb, ok := m["modelBinding"].(map[string]any); ok {
+		if strings.TrimSpace(stringField(mb, "credentialId")) != "" {
+			return m
+		}
+	}
+	if a, err := s.loadAgent(ctx, owner, agentID); err == nil {
+		if binding := parseJSONRaw(deref(a.ModelBindingJSON)); binding != nil {
+			if bm, ok := binding.(map[string]any); ok && strings.TrimSpace(stringField(bm, "credentialId")) != "" {
+				m["modelBinding"] = binding
+				return m
+			}
+		}
+	}
+	model := strings.TrimSpace(stringField(m, "model"))
+	if mb, ok := m["modelBinding"].(map[string]any); ok {
+		if bound := strings.TrimSpace(stringField(mb, "model")); bound != "" {
+			model = bound
+		}
+	}
+	if inferred := s.inferModelBinding(ctx, owner, model); inferred != nil {
+		m["modelBinding"] = inferred
+	}
+	return m
 }
 
 // withModelBinding attaches the stored binding to an agent version snapshot so

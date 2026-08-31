@@ -39,15 +39,45 @@ const (
 )
 
 // staticModelFallback is used when the upstream listing cannot be fetched, so
-// the model picker still offers something usable. Callers get a warning
-// alongside it and must not treat it as authoritative.
+// the model picker still offers something usable. Names match Python SDK
+// `_models/*.yaml` cards — not a live provider catalog.
 var staticModelFallback = map[string][]string{
 	credentialTypeDashscope: {
-		"qwen-max", "qwen-plus", "qwen-turbo", "qwen-long", "qwen-vl-max",
+		"qwen-plus", "qwen-flash", "qwen-long",
+		"qwen3.8-max", "qwen3.7-plus", "qwen3.7-max", "qwen3.7-flash",
 	},
 	credentialTypeOpenAICompatible: {
 		"gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini",
 	},
+}
+
+var staticModelsByHost = []struct {
+	host   string
+	models []string
+}{
+	{host: "deepseek.com", models: []string{
+		"deepseek-chat", "deepseek-reasoner",
+		"deepseek-v4-flash", "deepseek-v4-flash-vision-exp", "deepseek-v4-pro",
+	}},
+	{host: "moonshot.cn", models: []string{"kimi-k2.5", "kimi-k2.6", "moonshot-v1-128k"}},
+	{host: "moonshot.ai", models: []string{"kimi-k2.5", "kimi-k2.6", "moonshot-v1-128k"}},
+	{host: "x.ai", models: []string{"grok-3", "grok-3-mini", "grok-4.5"}},
+	{host: "anthropic.com", models: []string{"claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"}},
+	{host: "googleapis.com", models: []string{"gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.5-flash"}},
+	{host: "11434", models: []string{"qwen3.5-9b", "llama4", "deepseek-r1-14b"}},
+}
+
+func staticModelsFor(cred credentialRow) []string {
+	if cred.Type == credentialTypeDashscope {
+		return append([]string{}, staticModelFallback[credentialTypeDashscope]...)
+	}
+	haystack := strings.ToLower(cred.effectiveBaseURL())
+	for _, entry := range staticModelsByHost {
+		if strings.Contains(haystack, entry.host) {
+			return append([]string{}, entry.models...)
+		}
+	}
+	return append([]string{}, staticModelFallback[credentialTypeOpenAICompatible]...)
 }
 
 func (s *Server) registerModels(r gin.IRouter) {
@@ -101,7 +131,7 @@ func (s *Server) listModels(c *gin.Context) {
 
 func staticModelsResponse(cred credentialRow, reason string) gin.H {
 	out := []gin.H{}
-	for _, id := range staticModelFallback[cred.Type] {
+	for _, id := range staticModelsFor(cred) {
 		out = append(out, gin.H{"id": id, "name": id})
 	}
 	return gin.H{
@@ -114,15 +144,41 @@ func staticModelsResponse(cred credentialRow, reason string) gin.H {
 	}
 }
 
-// fetchUpstreamModels calls GET {baseURL}/models and returns the model ids.
-// The request is bounded on every axis a hostile or misconfigured endpoint could
-// abuse: a short timeout, no redirects, a response size cap, and a dialer that
-// refuses to connect to internal addresses.
+// fetchUpstreamModels lists models from an OpenAI-compatible base URL.
+// Host-root bases (https://api.deepseek.com) must hit /v1/models first: the
+// bare /models path is often a gateway 401, not the provider catalog.
 func (s *Server) fetchUpstreamModels(ctx context.Context, baseURL, secret string) ([]string, error) {
 	if err := assertRoutableBaseURL(baseURL); err != nil {
 		return nil, err
 	}
-	endpoint := strings.TrimRight(baseURL, "/") + "/models"
+	var last error
+	for _, endpoint := range openaiModelListURLs(baseURL) {
+		ids, err := s.getUpstreamModelIDs(ctx, endpoint, secret)
+		if err == nil {
+			return ids, nil
+		}
+		last = err
+	}
+	if last == nil {
+		return nil, fmt.Errorf("no model listing URL")
+	}
+	return nil, last
+}
+
+func openaiModelListURLs(baseURL string) []string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return nil
+	}
+	lower := strings.ToLower(base)
+	if strings.HasSuffix(lower, "/v1") || strings.HasSuffix(lower, "/v1beta") ||
+		strings.HasSuffix(lower, "/openai/v1") {
+		return []string{base + "/models"}
+	}
+	return []string{base + "/v1/models", base + "/models"}
+}
+
+func (s *Server) getUpstreamModelIDs(ctx context.Context, endpoint, secret string) ([]string, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, upstreamModelsTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
@@ -135,9 +191,12 @@ func (s *Server) fetchUpstreamModels(ctx context.Context, baseURL, secret string
 	}
 	resp, err := guardedHTTPClient(upstreamModelsTimeout).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("request failed")
+		return nil, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("authentication failed (%s)", resp.Status)
+	}
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("upstream returned %s", resp.Status)
 	}
@@ -250,7 +309,9 @@ func isPublicIP(ip net.IP) bool {
 			return false
 		case v4[0] == 192 && v4[1] == 0 && v4[2] == 0: // 192.0.0.0/24 IETF protocol assignments
 			return false
-		case v4[0] == 198 && (v4[1] == 18 || v4[1] == 19): // 198.18.0.0/15 benchmarking
+		case isProxyFakeIPv4(v4):
+			// Keep literal 198.18.0.0/15 out of stored baseUrl; the dialer
+			// still allows it after DNS because Clash/Surge fake-ip uses it.
 			return false
 		case v4[0] >= 240: // 240.0.0.0/4 reserved + broadcast
 			return false
@@ -264,22 +325,49 @@ func isPublicIP(ip net.IP) bool {
 	return true
 }
 
+// isProxyFakeIPv4 reports Clash/Surge/Quantumult fake-ip (RFC 2544 198.18.0.0/15).
+// Those resolvers hand out this range locally; the TUN device then intercepts
+// the SYN. Treating it as "unroutable" makes every public LLM endpoint look down.
+func isProxyFakeIPv4(v4 net.IP) bool {
+	return v4 != nil && len(v4) == net.IPv4len && v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)
+}
+
+func isProxyFakeIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return isProxyFakeIPv4(ip.To4())
+}
+
+// guardDialAddress is the SSRF check applied to the resolved dial target.
+// User-supplied literal IPs still go through isPublicIP (fake-ip blocked);
+// DNS-resolved fake-ip is allowed so local proxies keep working.
+func guardDialAddress(address string) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("blocked address %q", address)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("blocked address %q", address)
+	}
+	if isProxyFakeIP(ip) {
+		return nil
+	}
+	if !isPublicIP(ip) {
+		return fmt.Errorf("blocked address %q", address)
+	}
+	return nil
+}
+
 // guardedHTTPClient builds a client whose dialer refuses internal addresses and
 // which never follows redirects, so an upstream cannot bounce the request onto
 // the cluster network.
 func guardedHTTPClient(timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{
 		Timeout: timeout,
-		Control: func(network, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return fmt.Errorf("blocked address %q", address)
-			}
-			ip := net.ParseIP(host)
-			if ip == nil || !isPublicIP(ip) {
-				return fmt.Errorf("blocked address %q", address)
-			}
-			return nil
+		Control: func(_network, address string, _ syscall.RawConn) error {
+			return guardDialAddress(address)
 		},
 	}
 	return &http.Client{
