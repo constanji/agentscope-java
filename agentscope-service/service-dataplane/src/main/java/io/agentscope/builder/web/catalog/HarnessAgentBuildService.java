@@ -274,27 +274,11 @@ public class HarnessAgentBuildService {
         }
         // Model: Session override modelBinding > Agent snapshot modelBinding > env default.
         AgentModelBinding binding = modelBindingResolver.resolveBinding(snapshot, overrides);
-        try {
-            Model resolvedModel = modelBindingResolver.resolveModel(session.ownerId(), binding);
-            if (resolvedModel != null) {
-                b.model(resolvedModel);
-            } else if (model != null) {
-                b.model(model);
-            }
-        } catch (ResponseStatusException ex) {
-            log.warn(
-                    "Model binding resolve failed session={} owner={}: {}",
-                    session.id(),
-                    session.ownerId(),
-                    ex.getReason());
-            if (model != null
-                    && (binding == null
-                            || binding.credentialId() == null
-                            || binding.credentialId().isBlank())) {
-                b.model(model);
-            } else {
-                throw ex;
-            }
+        Model resolvedModel = modelBindingResolver.resolveModel(session.ownerId(), binding);
+        if (resolvedModel != null) {
+            b.model(resolvedModel);
+        } else if (model != null) {
+            b.model(model);
         }
         b.workspace(workspace);
         b.stateStore(agentStateStore);

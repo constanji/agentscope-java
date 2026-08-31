@@ -114,14 +114,18 @@ public class ModelBindingResolver {
             }
             if (!dashscopeApiKey.isBlank()
                     && binding.model() != null
-                    && !binding.model().isBlank()) {
+                    && !binding.model().isBlank()
+                    && isDashScopeModelId(binding.model())) {
                 return DashScopeChatModel.builder()
                         .apiKey(dashscopeApiKey)
                         .modelName(binding.model())
                         .build();
             }
             throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST, "model_unavailable: no default model bean");
+                    HttpStatus.BAD_REQUEST,
+                    "model_unavailable: bind a model endpoint credential for \""
+                            + Objects.toString(binding.model(), "")
+                            + "\"");
         }
 
         String cacheKey =
@@ -192,6 +196,9 @@ public class ModelBindingResolver {
                 throw modelError("model_ssrf_blocked: invalid endpoint");
             }
             for (InetAddress address : InetAddress.getAllByName(uri.getHost())) {
+                if (isProxyFakeIPv4(address)) {
+                    continue;
+                }
                 if (address.isAnyLocalAddress()
                         || address.isLoopbackAddress()
                         || address.isLinkLocalAddress()
@@ -202,7 +209,32 @@ public class ModelBindingResolver {
             }
         } catch (UnknownHostException | IllegalArgumentException ex) {
             throw modelError("model_ssrf_blocked: endpoint cannot be resolved");
+        } catch (ResponseStatusException ex) {
+            throw ex;
         }
+    }
+
+    private static boolean isDashScopeModelId(String model) {
+        String id = model.trim().toLowerCase();
+        return id.startsWith("qwen") || id.startsWith("dashscope:");
+    }
+
+    /**
+     * Clash / Surge / Quantumult fake-ip (RFC 2544 {@code 198.18.0.0/15}). DNS for a public LLM
+     * host often lands here when a local TUN proxy is on; blocking it makes every endpoint look
+     * private.
+     */
+    private static boolean isProxyFakeIPv4(InetAddress address) {
+        if (address == null) {
+            return false;
+        }
+        byte[] raw = address.getAddress();
+        if (raw == null || raw.length != 4) {
+            return false;
+        }
+        int b0 = raw[0] & 0xff;
+        int b1 = raw[1] & 0xff;
+        return b0 == 198 && (b1 == 18 || b1 == 19);
     }
 
     private static ResponseStatusException modelError(String message) {
