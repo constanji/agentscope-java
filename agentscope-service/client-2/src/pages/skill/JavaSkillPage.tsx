@@ -1,5 +1,5 @@
 import { Check, Download, Plus, Plug, RefreshCw, Sparkles, Trash2, TriangleAlert, Upload } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
@@ -9,7 +9,6 @@ import {
 	type JavaAgent,
 	type Marketplace,
 	type MarketplaceSkill,
-	type WorkspaceSkillDetail,
 	type WorkspaceSkillInfo,
 } from '@web/api';
 import {
@@ -20,6 +19,9 @@ import {
 	MarketTag,
 	SortChip,
 } from '@/components/market/MarketplaceShell';
+import { UploadLibrarySkillDialog } from '@/components/dialog/UploadLibrarySkillDialog';
+import { LibrarySkillDrawer } from '@/components/dialog/LibrarySkillDrawer';
+import { LoadMore } from '@/components/hub/LoadMore';
 import { Markdown } from '@/components/markdown';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -41,16 +43,15 @@ import {
 	SheetTitle,
 } from '@/components/ui/sheet';
 import { Spinner } from '@/components/ui/spinner';
-import { Textarea } from '@/components/ui/textarea';
 import { AGENT_CATEGORIES, classifyResource, type AgentCategoryFilter } from '@/constants/agentCategories';
 import { useMarketplaceMode } from '@/hooks/useMarketplaceMode';
 import { formatApiErrorForAlert } from '@/lib/api-error';
 import {
 	filterCatalogByScope,
 	filterLibraryByOrigin,
-	resolveMarketplaceScope,
 	toCatalogItem,
 	toLibraryItem,
+	withBuiltinClawHub,
 } from '@/lib/skillHub';
 import {
 	installTargetLabel,
@@ -205,8 +206,8 @@ function SkillMarketCard({
  */
 export function SkillPage() {
 	const [libraryId, setLibraryId] = useState('');
-	const [marketplaces, setMarketplaces] = useState<Marketplace[]>([]);
-	const [marketplaceId, setMarketplaceId] = useState('');
+	const [marketplaces, setMarketplaces] = useState<Marketplace[]>(() => withBuiltinClawHub([]));
+	const [marketplaceId, setMarketplaceId] = useState('clawhub');
 	const [catalog, setCatalog] = useState<MarketplaceSkill[]>([]);
 	const [installed, setInstalled] = useState<WorkspaceSkillInfo[]>([]);
 
@@ -217,14 +218,13 @@ export function SkillPage() {
 	const [category, setCategory] = useState<AgentCategoryFilter>('全部');
 	const [sort, setSort] = useState<'relevance' | 'popular' | 'latest'>('relevance');
 	const [loading, setLoading] = useState(false);
+	const [loadingMore, setLoadingMore] = useState(false);
+	const [catalogQuery, setCatalogQuery] = useState('');
+	const [catalogCursor, setCatalogCursor] = useState<string | null>(null);
+	const [editingDirName, setEditingDirName] = useState<string | null>(null);
 	const [busyName, setBusyName] = useState('');
 	const [detail, setDetail] = useState<SkillDetail | null>(null);
 	const [loadError, setLoadError] = useState<unknown>(null);
-
-	const [uploadOpen, setUploadOpen] = useState(false);
-	const [uploadName, setUploadName] = useState('');
-	const [uploadMarkdown, setUploadMarkdown] = useState('');
-	const [uploading, setUploading] = useState(false);
 
 	const [sourceOpen, setSourceOpen] = useState(false);
 	const [sourceName, setSourceName] = useState('ClawHub');
@@ -239,8 +239,10 @@ export function SkillPage() {
 			javaMarketplaceApi.list().catch(() => [] as Marketplace[]),
 		]);
 		setLibraryId(library.id);
-		setMarketplaces(marketList);
-		const firstEnabled = marketList.find((m) => m.enabled) ?? marketList[0];
+		const markets = withBuiltinClawHub(marketList);
+		setMarketplaces(markets);
+		const claw = markets.find((m) => m.id === 'clawhub' || m.type === 'clawhub');
+		const firstEnabled = claw ?? markets.find((m) => m.enabled) ?? markets[0];
 		if (firstEnabled) setMarketplaceId(firstEnabled.id);
 		return { libraryId: library.id, marketplaceId: firstEnabled?.id ?? '' };
 	}, []);
@@ -248,7 +250,6 @@ export function SkillPage() {
 	useEffect(() => {
 		void bootstrap().catch((e) => {
 			setLoadError(e);
-			toast.error(formatApiErrorForAlert(e));
 		});
 	}, [bootstrap]);
 
@@ -273,56 +274,108 @@ export function SkillPage() {
 		setBoundBySkill(map);
 	}, []);
 
+	const catalogCursorRef = useRef<string | null>(null);
+	const catalogReq = useRef(0);
+
+	const loadLibrary = useCallback(async () => {
+		let libId = libraryId;
+		if (!libId) {
+			const boot = await bootstrap();
+			libId = boot.libraryId;
+		}
+		const disk = await javaWorkspaceApi.listSkills(libId).catch(() => [] as WorkspaceSkillInfo[]);
+		setInstalled(disk);
+		await refreshBindings(libId, disk);
+		return libId;
+	}, [bootstrap, libraryId, refreshBindings]);
+
+	const loadCatalog = useCallback(
+		async (append = false) => {
+			if (!marketplaceId) {
+				setCatalog([]);
+				setCatalogCursor(null);
+				catalogCursorRef.current = null;
+				return;
+			}
+			const id = append ? catalogReq.current : ++catalogReq.current;
+			if (append) setLoadingMore(true);
+			else setLoading(true);
+			try {
+				const page = await javaMarketplaceApi.browseSkills(marketplaceId, {
+					q: catalogQuery || undefined,
+					cursor: append ? catalogCursorRef.current ?? undefined : undefined,
+					limit: 20,
+				});
+				if (id !== catalogReq.current) return;
+				setCatalog((prev) => (append ? [...prev, ...page.items] : page.items));
+				const next = page.nextCursor ?? null;
+				catalogCursorRef.current = next;
+				setCatalogCursor(next);
+			} catch (e) {
+				if (id !== catalogReq.current) return;
+				if (!append) {
+					setCatalog([]);
+					setLoadError(e);
+				}
+				catalogCursorRef.current = null;
+				setCatalogCursor(null);
+			} finally {
+				if (id === catalogReq.current) {
+					if (append) setLoadingMore(false);
+					else setLoading(false);
+				}
+			}
+		},
+		[catalogQuery, marketplaceId],
+	);
+
 	const load = useCallback(async () => {
-		setLoading(true);
 		setLoadError(null);
 		try {
-			let libId = libraryId;
-			let marketId = marketplaceId;
-			if (!libId) {
-				const boot = await bootstrap();
-				libId = boot.libraryId;
-				marketId = marketId || boot.marketplaceId;
-			}
-			const [disk, market] = await Promise.all([
-				javaWorkspaceApi.listSkills(libId).catch(() => [] as WorkspaceSkillInfo[]),
-				marketId
-					? javaMarketplaceApi.browseSkills(marketId).catch(() => [] as MarketplaceSkill[])
-					: Promise.resolve([] as MarketplaceSkill[]),
-			]);
-			setInstalled(disk);
-			setCatalog(market);
-			await refreshBindings(libId, disk);
+			await Promise.all([loadLibrary(), loadCatalog(false)]);
 		} catch (e) {
 			setLoadError(e);
 			toast.error(formatApiErrorForAlert(e));
 			setInstalled([]);
 			setCatalog([]);
-		} finally {
-			setLoading(false);
 		}
-	}, [bootstrap, libraryId, marketplaceId, refreshBindings]);
+	}, [loadCatalog, loadLibrary]);
 
 	useEffect(() => {
-		if (!libraryId && !marketplaceId) return;
-		void load();
-	}, [libraryId, marketplaceId, load]);
+		if (!libraryId) return;
+		void loadLibrary().catch((e) => {
+			setLoadError(e);
+			toast.error(formatApiErrorForAlert(e));
+		});
+	}, [libraryId, loadLibrary]);
 
-	const scopedMarkets = useMemo(
-		() => marketplaces.filter((m) => resolveMarketplaceScope(m) === discoverScope),
-		[marketplaces, discoverScope],
-	);
+	useEffect(() => {
+		if (!marketplaceId) return;
+		void loadCatalog(false);
+	}, [loadCatalog, marketplaceId]);
+
+	const hubMarkets = useMemo(() => {
+		const claw = marketplaces.filter((m) => m.id === 'clawhub' || m.type === 'clawhub');
+		const rest = marketplaces.filter((m) => m.id !== 'clawhub' && m.type !== 'clawhub');
+		return [...claw, ...rest];
+	}, [marketplaces]);
 
 	useEffect(() => {
 		if (mode !== 'discover') return;
-		if (scopedMarkets.length === 0) {
+		const handle = window.setTimeout(() => setCatalogQuery(query.trim()), 300);
+		return () => window.clearTimeout(handle);
+	}, [mode, query]);
+
+	useEffect(() => {
+		if (mode !== 'discover') return;
+		if (hubMarkets.length === 0) {
 			setMarketplaceId('');
 			return;
 		}
-		if (!scopedMarkets.some((m) => m.id === marketplaceId)) {
-			setMarketplaceId(scopedMarkets[0]!.id);
+		if (!hubMarkets.some((m) => m.id === marketplaceId)) {
+			setMarketplaceId(hubMarkets[0]!.id);
 		}
-	}, [mode, scopedMarkets, marketplaceId]);
+	}, [mode, hubMarkets, marketplaceId]);
 
 	const catalogItems = useMemo(() => {
 		const market = marketplaces.find((m) => m.id === marketplaceId);
@@ -355,7 +408,7 @@ export function SkillPage() {
 
 	const shownCatalog = useMemo(() => {
 		const scoped = filterCatalogByScope(catalogItems, discoverScope).filter((s) =>
-			matches(s.name, s.description, s.tags),
+			category === '全部' || classifySkill(s.name, s.description, s.tags) === category,
 		);
 		if (sort === 'popular') {
 			return [...scoped].sort(
@@ -368,7 +421,7 @@ export function SkillPage() {
 			);
 		}
 		return scoped;
-	}, [catalogItems, discoverScope, matches, sort]);
+	}, [catalogItems, category, discoverScope, sort]);
 
 	const shownLibrary = useMemo(() => {
 		const scoped = filterLibraryByOrigin(libraryItems, mineOrigin).filter((s) =>
@@ -389,6 +442,11 @@ export function SkillPage() {
 	const showLatest =
 		mode === 'mine' || catalogItems.some((item) => item.updatedAt != null);
 
+	const loadMoreCatalog = useCallback(() => {
+		if (!catalogCursor || loading || loadingMore) return;
+		void loadCatalog(true);
+	}, [catalogCursor, loadCatalog, loading, loadingMore]);
+
 	const installToUserLibrary = async (item: SkillHubCatalogItem) => {
 		if (!libraryId) {
 			toast.error('个人技能库未就绪');
@@ -406,10 +464,8 @@ export function SkillPage() {
 				version: item.version,
 				targetScope: 'user',
 			});
-			toast.success(`已安装到我的技能：${item.name}`);
-			setMode('mine');
-			setMineOrigin('marketplace_install');
-			await load();
+			toast.success(`已安装 ${item.name}`);
+			await loadLibrary();
 		} catch (e) {
 			toast.error(formatApiErrorForAlert(e));
 		} finally {
@@ -475,63 +531,9 @@ export function SkillPage() {
 		}
 	};
 
-	const openLibraryDetail = async (item: SkillHubLibraryItem) => {
-		const originLabel = `${libraryOriginLabel(item.origin)}${
-			item.installedFrom?.marketplaceName
-				? ` · ${item.installedFrom.marketplaceName}`
-				: item.installedFrom?.skillName
-					? ` · ${item.installedFrom.skillName}`
-					: ''
-		}`;
-		setDetail({
-			name: item.name,
-			dirName: item.dirName,
-			description: item.description || '无描述',
-			origin: originLabel,
-			version: item.version,
-			author: item.publisher,
-			kind: 'installed',
-			resourceCount: item.resourceCount,
-			hasScripts: item.hasScripts,
-			hasReferences: item.hasReferences,
-			boundAgents: item.boundAgentNames,
-			libraryItem: item,
-			detailLoading: true,
-		});
-		if (!libraryId) return;
-		try {
-			const full: WorkspaceSkillDetail = await javaWorkspaceApi.getSkill(
-				libraryId,
-				item.dirName,
-			);
-			setDetail({
-				name: full.name || item.name,
-				dirName: item.dirName,
-				description: full.description || item.description || '无描述',
-				origin: originLabel,
-				version: item.version,
-				author: item.publisher,
-				kind: 'installed',
-				markdown: full.markdown,
-				resources: full.resources,
-				resourceCount: Object.keys(full.resources ?? {}).length || item.resourceCount,
-				hasScripts: item.hasScripts,
-				hasReferences: item.hasReferences,
-				boundAgents: item.boundAgentNames,
-				libraryItem: item,
-				detailLoading: false,
-			});
-		} catch (e) {
-			setDetail((prev) =>
-				prev
-					? {
-							...prev,
-							detailLoading: false,
-							detailError: formatApiErrorForAlert(e),
-						}
-					: prev,
-			);
-		}
+	const openLibraryDetail = (item: SkillHubLibraryItem) => {
+		setDetail(null);
+		setEditingDirName(item.dirName);
 	};
 
 	const openCatalogDetail = (item: SkillHubCatalogItem) => {
@@ -567,6 +569,7 @@ export function SkillPage() {
 			}
 			await javaWorkspaceApi.deleteSkill(libraryId, skillName);
 			applyPurgeResult(item.name, libraryId, skillName, purgeResult, true);
+			if (editingDirName === skillName) setEditingDirName(null);
 			if (detail?.dirName === skillName || detail?.name === item.name) setDetail(null);
 			await load();
 		} catch (e) {
@@ -576,31 +579,10 @@ export function SkillPage() {
 		}
 	};
 
-	const submitUpload = async () => {
-		const name = uploadName.trim();
-		if (!libraryId) {
-			toast.error('技能库未就绪，请刷新后重试');
-			return;
-		}
-		if (!name || !uploadMarkdown.trim()) {
-			toast.error('请填写技能名称与内容');
-			return;
-		}
-		setUploading(true);
-		try {
-			await javaWorkspaceApi.putSkill(libraryId, name, { markdown: uploadMarkdown });
-			toast.success(`已上传到我的技能：${name}`);
-			setUploadOpen(false);
-			setUploadName('');
-			setUploadMarkdown('');
-			setMode('mine');
-			setMineOrigin('upload');
-			await load();
-		} catch (e) {
-			toast.error(formatApiErrorForAlert(e));
-		} finally {
-			setUploading(false);
-		}
+	const handleSkillUploaded = () => {
+		setMode('mine');
+		setMineOrigin('upload');
+		void load();
 	};
 
 	const submitSource = async () => {
@@ -633,56 +615,37 @@ export function SkillPage() {
 		}
 	};
 
-	const openUpload = () => setUploadOpen(true);
-	const hasScopedMarkets = scopedMarkets.length > 0;
 	const list = mode === 'discover' ? shownCatalog : shownLibrary;
-	const pageTitle = mode === 'mine' ? '我的技能' : '发现';
-	const pageKicker =
-		mode === 'mine'
-			? mineOrigin === 'upload'
-				? '我上传的'
-				: mineOrigin === 'marketplace_install'
-					? '已安装'
-					: '个人库'
-			: marketplaceScopeLabel(discoverScope);
+	const pageTitle = mode === 'mine' ? '我的技能' : '技能';
+	const pageKicker = '专家';
 
 	return (
 		<MarketplaceShell
 			title={pageTitle}
 			kicker={pageKicker}
-			showDescription
-			description="SkillHub = 个人库 + 组织/公共市场。浏览市场不会自动拥有技能；安装到「我的技能」后才能绑定专家。组织库安装与审核权限将随后端逐步开放。"
+			description="从可用来源发现技能，安装后可添加到任务工作区。"
 			query={query}
 			onQueryChange={setQuery}
 			searchPlaceholder={
-				mode === 'discover' ? '搜索市场中的技能' : '搜索我的技能（已安装 / 上传）'
+				mode === 'discover' ? '搜索技能名称或描述' : '搜索已安装技能'
 			}
 			mode={mode}
 			onModeChange={(value) => {
 				setMode(value);
 				setQuery('');
 				setCategory('全部');
+				setMineOrigin('all');
 			}}
 			mineLabel="我的技能"
 			onRefresh={() => void load()}
 			refreshing={loading}
 			action={
-				<div className="flex items-center gap-2">
-					{mode === 'discover' ? (
-						<Button
-							size="sm"
-							variant="outline"
-							className="h-9 rounded-full px-3.5"
-							onClick={() => setSourceOpen(true)}
-						>
-							添加市场来源
-						</Button>
-					) : null}
-					<Button size="sm" className="h-9 rounded-full px-3.5" onClick={openUpload}>
+				<UploadLibrarySkillDialog libraryId={libraryId} onUploaded={handleSkillUploaded}>
+					<Button size="sm" className="h-9 rounded-full px-3.5">
 						<Plus className="size-4" />
-						上传到我的技能
+						上传技能
 					</Button>
-				</div>
+				</UploadLibrarySkillDialog>
 			}
 			sorts={
 				<>
@@ -706,19 +669,7 @@ export function SkillPage() {
 					<div className="flex min-w-max items-center gap-1.5">
 						{mode === 'discover' ? (
 							<>
-								<FilterChip
-									active={discoverScope === 'public'}
-									onClick={() => setDiscoverScope('public')}
-								>
-									公共市场
-								</FilterChip>
-								<FilterChip
-									active={discoverScope === 'organization'}
-									onClick={() => setDiscoverScope('organization')}
-								>
-									组织市场
-								</FilterChip>
-								{scopedMarkets.map((hub) => (
+								{hubMarkets.map((hub) => (
 									<FilterChip
 										key={hub.id}
 										active={marketplaceId === hub.id}
@@ -727,6 +678,15 @@ export function SkillPage() {
 										{hub.name}
 									</FilterChip>
 								))}
+								<button
+									type="button"
+									className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+									onClick={() => setSourceOpen(true)}
+									aria-label="添加市场来源"
+									title="添加市场来源"
+								>
+									<Plus className="size-4" />
+								</button>
 							</>
 						) : (
 							<>
@@ -811,37 +771,23 @@ export function SkillPage() {
 						重试
 					</Button>
 				</div>
-			) : mode === 'discover' && !hasScopedMarkets ? (
+			) : mode === 'discover' && hubMarkets.length === 0 ? (
 				<div className="rounded-md border border-dashed py-20 text-center">
 					<Sparkles className="mx-auto mb-3 size-8 text-muted-foreground" />
-					<p className="font-medium">
-						{discoverScope === 'organization'
-							? '暂无组织市场'
-							: '暂无公共市场来源'}
-					</p>
+					<p className="font-medium">暂无可用 Skill 来源</p>
 					<p className="mt-1 text-sm text-muted-foreground">
-						{discoverScope === 'organization'
-							? '组织市场需后端提供 organization scope；当前可先使用公共市场浏览，再安装到我的技能。'
-							: '添加 Marketplace 来源后即可浏览；浏览不等于拥有，安装后才会进入我的技能。'}
+						添加 Skill 来源后即可在这里浏览和安装。
 					</p>
 					<div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-						{discoverScope === 'public' ? (
-							<Button size="sm" className="h-9 rounded-full" onClick={() => setSourceOpen(true)}>
-								添加市场来源
-							</Button>
-						) : (
-							<Button
-								size="sm"
-								className="h-9 rounded-full"
-								onClick={() => setDiscoverScope('public')}
-							>
-								查看公共市场
-							</Button>
-						)}
-						<Button size="sm" variant="outline" className="h-9 rounded-full" onClick={openUpload}>
-							<Upload />
-							上传到我的技能
+						<Button size="sm" className="h-9 rounded-full" onClick={() => setSourceOpen(true)}>
+							添加市场来源
 						</Button>
+						<UploadLibrarySkillDialog libraryId={libraryId} onUploaded={handleSkillUploaded}>
+							<Button size="sm" variant="outline" className="h-9 rounded-full">
+								<Upload />
+								上传技能
+							</Button>
+						</UploadLibrarySkillDialog>
 					</div>
 				</div>
 			) : list.length === 0 ? (
@@ -856,7 +802,7 @@ export function SkillPage() {
 									: mineOrigin === 'marketplace_install'
 										? '还没有从市场安装技能'
 										: '我的技能为空'
-								: '此市场暂无 Skill'}
+								: '此来源暂无 Skill'}
 					</p>
 					<p className="mt-1 text-sm text-muted-foreground">
 						{query || category !== '全部'
@@ -867,10 +813,12 @@ export function SkillPage() {
 					</p>
 					{mode === 'mine' && !query ? (
 						<div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-							<Button size="sm" className="h-9 rounded-full" onClick={openUpload}>
-								<Plus />
-								上传到我的技能
-							</Button>
+							<UploadLibrarySkillDialog libraryId={libraryId} onUploaded={handleSkillUploaded}>
+								<Button size="sm" className="h-9 rounded-full">
+									<Plus />
+									上传技能
+								</Button>
+							</UploadLibrarySkillDialog>
 							<Button
 								size="sm"
 								variant="outline"
@@ -883,6 +831,7 @@ export function SkillPage() {
 					) : null}
 				</div>
 			) : (
+				<>
 				<MarketGrid>
 					{mode === 'discover'
 						? shownCatalog.map((item) => {
@@ -947,57 +896,17 @@ export function SkillPage() {
 										busy={busyName === item.dirName}
 										actionLabel={`从我的技能删除 ${item.name}`}
 										actionIcon="trash"
-										onOpen={() => void openLibraryDetail(item)}
+										onOpen={() => openLibraryDetail(item)}
 										onAction={() => void removeLibrarySkill(item)}
 									/>
 								);
 							})}
 				</MarketGrid>
+				{mode === 'discover' && (catalogCursor || loadingMore) ? (
+					<LoadMore shown={catalog.length} loading={loadingMore} onLoad={loadMoreCatalog} />
+				) : null}
+				</>
 			)}
-
-			<Dialog open={uploadOpen} onOpenChange={setUploadOpen}>
-				<DialogContent className="sm:max-w-lg">
-					<DialogHeader>
-						<DialogTitle>上传到我的技能</DialogTitle>
-						<DialogDescription>
-							写入个人技能库（不是发布到市场）。上传后可在专家编辑器中绑定。
-						</DialogDescription>
-					</DialogHeader>
-					<div className="space-y-3">
-						<div className="space-y-1.5">
-							<Label htmlFor="skill-name">
-								名称 <span className="text-destructive">*</span>
-							</Label>
-							<Input
-								id="skill-name"
-								value={uploadName}
-								onChange={(event) => setUploadName(event.target.value)}
-								placeholder="例如：contract-review"
-							/>
-						</div>
-						<div className="space-y-1.5">
-							<Label htmlFor="skill-markdown">
-								内容 <span className="text-destructive">*</span>
-							</Label>
-							<Textarea
-								id="skill-markdown"
-								value={uploadMarkdown}
-								onChange={(event) => setUploadMarkdown(event.target.value)}
-								placeholder={'# 技能名称\n\n简要描述这个技能做什么，以及何时使用。'}
-								className="min-h-48 font-mono text-xs"
-							/>
-						</div>
-					</div>
-					<DialogFooter>
-						<Button variant="outline" onClick={() => setUploadOpen(false)}>
-							取消
-						</Button>
-						<Button disabled={uploading || !libraryId} onClick={() => void submitUpload()}>
-							上传
-						</Button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
 
 			<Dialog open={sourceOpen} onOpenChange={setSourceOpen}>
 				<DialogContent className="sm:max-w-lg">
@@ -1039,6 +948,22 @@ export function SkillPage() {
 					</DialogFooter>
 				</DialogContent>
 			</Dialog>
+
+			<LibrarySkillDrawer
+				libraryId={libraryId}
+				dirName={editingDirName}
+				boundAgents={
+					libraryItems.find((item) => item.dirName === editingDirName)?.boundAgentNames ?? []
+				}
+				onOpenChange={(open) => {
+					if (!open) setEditingDirName(null);
+				}}
+				onSaved={() => void loadLibrary()}
+				onDelete={() => {
+					const item = libraryItems.find((entry) => entry.dirName === editingDirName);
+					if (item) void removeLibrarySkill(item);
+				}}
+			/>
 
 			<Sheet open={detail !== null} onOpenChange={(open) => !open && setDetail(null)}>
 				<SheetContent className="sm:max-w-lg">

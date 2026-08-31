@@ -44,7 +44,7 @@ interface MarketplaceShellProps {
 	title: string;
 	kicker?: string;
 	description?: string;
-	/** When true, description is visible under the title (SkillHub needs this). */
+	/** When true, description is visible under the title. */
 	showDescription?: boolean;
 	query: string;
 	onQueryChange: (value: string) => void;
@@ -52,6 +52,7 @@ interface MarketplaceShellProps {
 	action?: ReactNode;
 	mode: 'discover' | 'mine';
 	onModeChange: (mode: 'discover' | 'mine') => void;
+	/** Unused: Python uses a single mine-label toggle. Kept so callers can omit it. */
 	discoverLabel?: string;
 	mineLabel: string;
 	sorts?: ReactNode;

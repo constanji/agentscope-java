@@ -14,7 +14,7 @@ export type SkillPublishStatus =
 export interface Marketplace {
 	id: string;
 	name: string;
-	type: 'git' | 'nacos' | string;
+	type: 'git' | 'nacos' | 'clawhub' | string;
 	config?: Record<string, unknown> | null;
 	enabled: boolean;
 	ownerId?: string;
@@ -43,6 +43,25 @@ export interface MarketplaceSkill {
 	installs?: number | null;
 	downloads?: number | null;
 	updatedAt?: number | null;
+}
+
+export interface MarketplaceSkillPage {
+	items: MarketplaceSkill[];
+	nextCursor?: string | null;
+}
+
+export function parseMarketplaceSkillPage(data: unknown): MarketplaceSkillPage {
+	if (Array.isArray(data)) {
+		return { items: data as MarketplaceSkill[], nextCursor: null };
+	}
+	if (data && typeof data === 'object' && Array.isArray((data as { items?: unknown }).items)) {
+		const page = data as { items: MarketplaceSkill[]; nextCursor?: string | null };
+		return {
+			items: page.items,
+			nextCursor: page.nextCursor ?? null,
+		};
+	}
+	return { items: [], nextCursor: null };
 }
 
 export interface MarketplaceCreateRequest {
@@ -98,10 +117,22 @@ export const javaMarketplaceApi = {
 			method: 'DELETE',
 		}),
 
-	browseSkills: (id: string) =>
-		javaRequest<MarketplaceSkill[]>(
+	browseSkills: async (
+		id: string,
+		opts?: { q?: string; cursor?: string; limit?: number },
+	) => {
+		const data = await javaRequest<unknown>(
 			`/api/marketplaces/${encodeURIComponent(id)}/skills`,
-		),
+			{
+				params: {
+					q: opts?.q,
+					cursor: opts?.cursor,
+					limit: opts?.limit != null ? String(opts.limit) : undefined,
+				},
+			},
+		);
+		return parseMarketplaceSkillPage(data);
+	},
 
 	/** Install into the agent's own workspace (`workspace/skills/`). */
 	marketplaceInstallOnAgent: (agentId: string, body: MarketplaceInstallRequest) =>

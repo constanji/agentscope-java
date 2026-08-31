@@ -11,6 +11,23 @@ import {
 	type SkillVisibility,
 } from '@/lib/skillHubModel';
 
+export const BUILTIN_CLAWHUB: Marketplace = {
+	id: 'clawhub',
+	name: 'ClawHub',
+	type: 'clawhub',
+	enabled: true,
+	ownerType: 'system',
+	visibility: 'public',
+	scope: 'public',
+	config: { baseUrl: 'https://clawhub.ai' },
+};
+
+/** Python registers ClawHub at process start; keep it even if the list API is empty. */
+export function withBuiltinClawHub(list: Marketplace[]): Marketplace[] {
+	if (list.some((m) => m.id === 'clawhub' || m.type === 'clawhub')) return list;
+	return [BUILTIN_CLAWHUB, ...list];
+}
+
 function asVisibility(value: unknown, fallback: SkillVisibility): SkillVisibility {
 	if (value === 'private' || value === 'organization' || value === 'public') return value;
 	return fallback;
@@ -39,6 +56,7 @@ function asMarketplaceScope(value: unknown): MarketplaceScope | null {
  * Heuristics are intentionally conservative: unknown → public discover source.
  */
 export function resolveMarketplaceScope(market: Marketplace): MarketplaceScope {
+	if (market.type === 'clawhub' || market.id === 'clawhub') return 'public';
 	const explicit =
 		asMarketplaceScope(market.scope) ??
 		asMarketplaceScope(market.ownerType === 'organization' ? 'organization' : null) ??
@@ -79,9 +97,11 @@ export function resolveMarketplaceVisibility(market: Marketplace): SkillVisibili
 function installedVersionMap(installed: WorkspaceSkillInfo[]): Map<string, string | undefined> {
 	const map = new Map<string, string | undefined>();
 	for (const skill of installed) {
-		const key = skill.marketplace?.originalName || skill.name;
-		map.set(key, skill.marketplace?.version ?? skill.version);
-		map.set(skill.name, skill.marketplace?.version ?? skill.version);
+		const version = skill.marketplace?.version ?? skill.version;
+		map.set(skill.name, version);
+		if (skill.dirName) map.set(skill.dirName, version);
+		if (skill.marketplace?.originalName) map.set(skill.marketplace.originalName, version);
+		if (skill.installedFrom?.skillName) map.set(skill.installedFrom.skillName, version);
 	}
 	return map;
 }
@@ -154,9 +174,9 @@ export function toLibraryItem(
 	skill: WorkspaceSkillInfo,
 	boundAgentNames: string[] = [],
 ): SkillHubLibraryItem {
-	const origin: SkillOriginKind =
-		skill.origin === 'marketplace' || skill.installedFrom ? 'marketplace_install' : 'upload';
 	const installedFrom = toInstalledFrom(skill);
+	const origin: SkillOriginKind =
+		skill.origin === 'marketplace' || installedFrom ? 'marketplace_install' : 'upload';
 	return {
 		scope: skill.libraryScope ?? 'user',
 		workspaceId,
