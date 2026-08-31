@@ -24,6 +24,7 @@ import io.agentscope.builder.web.managed.ManagedSessionDto;
 import io.agentscope.builder.web.managed.SessionEventDto;
 import io.agentscope.builder.web.managed.SessionEventPreviewBus;
 import io.agentscope.builder.web.managed.SessionEventTypes;
+import io.agentscope.builder.web.managed.SessionRegenerateSupport;
 import io.agentscope.builder.web.managed.SessionTurnRunner;
 import io.agentscope.builder.web.managed.service.HandsMetrics;
 import io.agentscope.builder.web.managed.service.SessionEventLog;
@@ -54,8 +55,8 @@ import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 /**
- * Data-plane session API: inbound user events (message / interrupt / tool confirmation / tool
- * results), the persisted event log, SSE streaming and hands metrics.
+ * Data-plane session API: inbound user events (message / regenerate / interrupt / tool
+ * confirmation / tool results), the persisted event log, SSE streaming and hands metrics.
  *
  * <p>Session lifecycle (create / list / get / archive / delete) is owned by the control plane
  * under the same {@code /api/sessions} path prefix; the gateway routes those calls there.
@@ -275,6 +276,31 @@ public class DataSessionApiController {
                         () -> admitted.set(eventLog.append(sessionId, type, payload)));
                 SessionEventDto recorded = admitted.get();
                 yield recorded != null ? recorded : eventLog.append(sessionId, type, payload);
+            }
+            case SessionEventTypes.USER_REGENERATE -> {
+                // LibreChat / Python regenerate: do not append a new user.message. Reuse
+                // the last user text, record user.regenerate only after the turn is
+                // admitted, and let the runner drop the previous assistant from context.
+                String lastText =
+                        SessionRegenerateSupport.lastUserMessageText(eventLog.list(sessionId));
+                if (lastText.isBlank()) {
+                    throw ApiException.invalidRequest(
+                            "missing_user_message",
+                            "user.regenerate requires a prior user.message in this session",
+                            "events[].type");
+                }
+                Map<String, Object> recordedPayload = new LinkedHashMap<>(payload);
+                recordedPayload.put("text", lastText);
+                AtomicReference<SessionEventDto> admitted = new AtomicReference<>();
+                sessionService.runRegenerate(
+                        userId,
+                        sessionId,
+                        lastText,
+                        () -> admitted.set(eventLog.append(sessionId, type, recordedPayload)));
+                SessionEventDto recorded = admitted.get();
+                yield recorded != null
+                        ? recorded
+                        : eventLog.append(sessionId, type, recordedPayload);
             }
             case SessionEventTypes.USER_INTERRUPT -> {
                 turnRunner.interrupt(sessionId);

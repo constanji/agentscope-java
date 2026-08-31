@@ -77,9 +77,10 @@ running ──► idle
 ## 驱动运行
 
 1. **发消息**：`user.message`，`payload.text`（也认 `message` / `content`）。
-2. **中断**：`user.interrupt`。本机有活跃 turn 时直接打断；否则写入协调库 interrupt ticket，由持有 turn lease 的 data 副本在心跳中消费并取消。
-3. **HITL**：`user.tool_confirmation`，字段优先 `tool_use_id`（兼容 `toolUseId`），以及 `allow` / `denyMessage`。
-4. **Session 级 system**：`system.message` 写入 Session overrides，**不写回 Agent**，下轮生效。
+2. **重新生成**：`user.regenerate`。不追加新的 `user.message`，用最近一条用户文本再跑一轮；agent 上下文去掉该回合已有 assistant / tool 尾巴，新回复作为同一用户回合下的 sibling。无历史 `user.message` → **400** `missing_user_message`；会话忙 → **409**（与发消息相同）。
+3. **中断**：`user.interrupt`。本机有活跃 turn 时直接打断；否则写入协调库 interrupt ticket，由持有 turn lease 的 data 副本在心跳中消费并取消。
+4. **HITL**：`user.tool_confirmation`，字段优先 `tool_use_id`（兼容 `toolUseId`），以及 `allow` / `denyMessage`。
+5. **Session 级 system**：`system.message` 写入 Session overrides，**不写回 Agent**，下轮生效。
 
 ### SSE 语义（四层拆分后）
 
@@ -87,7 +88,7 @@ running ──► idle
 - 断线重连请带 `?after=<lastSeq>`，避免丢事件。
 - `event_deltas` 预览（流式 token，不落库）仍是进程内 best-effort：多副本时只有跑 turn 的实例能推预览，持久化事件不受影响。
 
-驱动 turn 的入站类型：`user.message`、`user.interrupt`、`user.tool_confirmation`。  
+驱动 turn 的入站类型：`user.message`、`user.regenerate`、`user.interrupt`、`user.tool_confirmation`。  
 续跑外化工具：`user.tool_result` / `user.custom_tool_result`（**已接线**；Worker 也可用 `POST …/tool-results`）。  
 仍为落库骨架：`user.define_outcome`。未知 `type` → **400** `unknown_event_type`。完整表见 [events/README.md](../events/README.md)。
 

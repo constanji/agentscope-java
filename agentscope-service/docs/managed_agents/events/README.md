@@ -24,6 +24,7 @@ Envelope (persisted):
 | `type` | Behavior | Support |
 |---|---|---|
 | `user.message` | Append + run turn | Full |
+| `user.regenerate` | Re-run last user turn without a new `user.message` (sibling assistant revision) | Full |
 | `user.interrupt` | Interrupt in-flight turn | Full |
 | `user.tool_confirmation` | HITL allow/deny (`tool_use_id` preferred; `toolUseId` accepted) | Full |
 | `user.custom_tool_result` | Append + resume after `agent.custom_tool_use` (Brain wired; Worker custom SPI TBD) | Full (Brain) |

@@ -64,6 +64,16 @@ class SessionTurnAdmissionTest {
         assertThat(recorded.get()).isEqualTo(1);
     }
 
+    @Test
+    void anAdmittedRegenerateRecordsWithoutANewUserMessage() {
+        AtomicInteger recorded = new AtomicInteger();
+        SessionTurnRunner runner = runnerWithLease(freeLease());
+
+        runner.runRegenerateTurnAsync(session(), "task-1 completed", recorded::incrementAndGet);
+
+        assertThat(recorded.get()).isEqualTo(1);
+    }
+
     private static TurnLeaseService busyLease() {
         TurnLeaseService leases = mock(TurnLeaseService.class);
         when(leases.acquireOrConflict(anyString(), anyString(), any()))

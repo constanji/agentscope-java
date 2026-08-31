@@ -86,6 +86,15 @@ public class DataSessionService {
         return session;
     }
 
+    /** Like {@link #get} but rejects archived sessions (no further writes / turns). */
+    public ManagedSessionDto requireActive(String ownerId, String sessionId) {
+        ManagedSessionDto session = get(ownerId, sessionId);
+        if (session.archivedAt() != null || STATUS_ARCHIVED.equals(session.status())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "session is archived");
+        }
+        return session;
+    }
+
     /** Looks up a session by id without owner scoping (worker / internal use). */
     public ManagedSessionDto requireById(String sessionId) {
         return controlPlaneClient.resolveSession(sessionId).session();
@@ -100,7 +109,7 @@ public class DataSessionService {
                     HttpStatus.BAD_REQUEST,
                     "Lifecycle status '" + status + "' is owned by the control plane");
         }
-        ManagedSessionDto current = get(ownerId, sessionId);
+        ManagedSessionDto current = requireActive(ownerId, sessionId);
         controlPlaneClient.patchSessionRuntime(sessionId, status, stopReason, ownerId);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("status", status);
@@ -136,7 +145,7 @@ public class DataSessionService {
      */
     public ManagedSessionDto mergeAgentOverrides(
             String ownerId, String sessionId, Map<String, Object> patch) {
-        ManagedSessionDto session = get(ownerId, sessionId);
+        ManagedSessionDto session = requireActive(ownerId, sessionId);
         log.warn(
                 "mergeAgentOverrides is not persisted via control plane yet; session={},"
                         + " patchKeys={}",
@@ -162,11 +171,21 @@ public class DataSessionService {
             String sessionId,
             Map<String, Object> messagePayload,
             Runnable onAdmitted) {
-        ManagedSessionDto session = get(ownerId, sessionId);
+        ManagedSessionDto session = requireActive(ownerId, sessionId);
         String userMessage = extractUserMessage(messagePayload);
         // Turn lease is acquired inside runTurnAsync on this thread; CONFLICT throws before
         // status flips to running.
         turnRunner.runTurnAsync(session, userMessage, onAdmitted);
+    }
+
+    /**
+     * Re-runs the last user turn without recording another {@code user.message}. The caller
+     * records {@code user.regenerate} via {@code onAdmitted} once the turn lease is held.
+     */
+    public void runRegenerate(
+            String ownerId, String sessionId, String lastUserText, Runnable onAdmitted) {
+        ManagedSessionDto session = requireActive(ownerId, sessionId);
+        turnRunner.runRegenerateTurnAsync(session, lastUserText, onAdmitted);
     }
 
     /** Resolves the full control-plane session payload (snapshot, mounts, environment). */

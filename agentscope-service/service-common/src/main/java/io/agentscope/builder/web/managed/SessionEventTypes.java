@@ -50,6 +50,10 @@ public final class SessionEventTypes {
 
     // ---- Inbound ----
     public static final String USER_MESSAGE = "user.message";
+
+    /** Re-run the last user turn without appending another {@code user.message}. */
+    public static final String USER_REGENERATE = "user.regenerate";
+
     public static final String USER_INTERRUPT = "user.interrupt";
     public static final String USER_TOOL_CONFIRMATION = "user.tool_confirmation";
     public static final String USER_CUSTOM_TOOL_RESULT = "user.custom_tool_result";

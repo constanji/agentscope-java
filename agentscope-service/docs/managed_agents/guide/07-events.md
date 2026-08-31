@@ -42,7 +42,7 @@ curl -s -X POST "$BASE/api/sessions/$SESSION_ID/events" \
 - 一批内任一失败 → 整批不部分提交。
 - 未知 `type` → 400，错误码 `unknown_event_type`。
 
-常用入站：`user.message`、`user.interrupt`、`user.tool_confirmation`、`system.message`。其余见事件文档。
+常用入站：`user.message`、`user.regenerate`、`user.interrupt`、`user.tool_confirmation`、`system.message`。其余见事件文档。
 
 ## HITL 确认
 

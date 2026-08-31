@@ -113,7 +113,17 @@ public class SessionTurnRunner {
      */
     public void runTurnAsync(ManagedSessionDto session, String userMessage, Runnable onAdmitted) {
         Msg userMsg = Msg.builder().role(MsgRole.USER).textContent(userMessage).build();
-        runTurnAsync(session, List.of(userMsg), onAdmitted);
+        runTurnAsync(session, List.of(userMsg), false, null, onAdmitted);
+    }
+
+    /**
+     * Re-runs the last user turn: no new user {@link Msg} is added to the transcript or
+     * agent context. Trailing assistant / tool messages are stripped so the model sees the
+     * original user prompt as the tail (LibreChat sibling regenerate).
+     */
+    public void runRegenerateTurnAsync(
+            ManagedSessionDto session, String lastUserText, Runnable onAdmitted) {
+        runTurnAsync(session, List.of(), true, lastUserText, onAdmitted);
     }
 
     /**
@@ -130,10 +140,15 @@ public class SessionTurnRunner {
         for (ToolResultBlock block : toolResults) {
             ((ToolResultMessage.Builder) resumeBuilder).result(block);
         }
-        runTurnAsync(session, List.of(resumeBuilder.build()), () -> {});
+        runTurnAsync(session, List.of(resumeBuilder.build()), false, null, () -> {});
     }
 
-    private void runTurnAsync(ManagedSessionDto session, List<Msg> inputMsgs, Runnable onAdmitted) {
+    private void runTurnAsync(
+            ManagedSessionDto session,
+            List<Msg> inputMsgs,
+            boolean regenerate,
+            String lastUserText,
+            Runnable onAdmitted) {
         // A wakeup can race teardown: the control plane may have deleted the session
         // between the wake being queued and this turn starting.
         if (deletedSessions.isDeleted(session.id())) {
@@ -153,7 +168,7 @@ public class SessionTurnRunner {
                 .schedule(
                         () -> {
                             try {
-                                runTurn(session, inputMsgs, lease);
+                                runTurn(session, inputMsgs, lease, regenerate, lastUserText);
                             } catch (Exception ex) {
                                 log.warn(
                                         "Managed session turn failed: sessionId={}, error={}",
@@ -237,7 +252,11 @@ public class SessionTurnRunner {
     }
 
     private void runTurn(
-            ManagedSessionDto session, List<Msg> inputMsgs, TurnLeaseService.TurnLease lease) {
+            ManagedSessionDto session,
+            List<Msg> inputMsgs,
+            TurnLeaseService.TurnLease lease,
+            boolean regenerate,
+            String lastUserText) {
         EnvironmentDto environment = null;
         if (session.environmentId() != null) {
             environment = environmentService.get(session.ownerId(), session.environmentId());
@@ -270,7 +289,16 @@ public class SessionTurnRunner {
                                         .build()));
         RuntimeContext rc = rcBuilder.build();
 
-        Flux<AgentEvent> stream = agent.streamEvents(inputMsgs, rc);
+        List<Msg> turnInput = inputMsgs;
+        if (regenerate) {
+            SessionRegenerateSupport.prepareAgentContext(
+                    agent.getDelegate().getAgentState(session.ownerId(), session.id()),
+                    lastUserText);
+            agent.getDelegate().saveAgentState(session.ownerId(), session.id());
+            turnInput = List.of();
+        }
+
+        Flux<AgentEvent> stream = agent.streamEvents(turnInput, rc);
 
         previewIdsBySession.put(session.id(), new SessionEventMapper.PreviewIds());
         startedPreviewTypes.put(session.id(), ConcurrentHashMap.newKeySet());
