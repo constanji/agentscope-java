@@ -415,9 +415,13 @@ func (s *Server) toolsActive(c *gin.Context) {
 func (s *Server) cloneAgent(c *gin.Context) {
 	owner := currentUserID(c)
 	srcID := c.Param("id")
-	src, err := s.loadAgent(c.Request.Context(), owner, srcID)
-	if err != nil {
-		writeErr(c, http.StatusNotFound, "agent not found")
+	src, tier, err := s.resolveAgentAccess(c.Request.Context(), owner, srcID)
+	if err != nil || !shareAllowsClone(tier) {
+		if err != nil {
+			writeErr(c, http.StatusNotFound, "agent not found")
+			return
+		}
+		writeErr(c, http.StatusForbidden, "clone not permitted")
 		return
 	}
 	var req struct {
@@ -438,21 +442,66 @@ func (s *Server) cloneAgent(c *gin.Context) {
 		srcWS = *src.WorkspacePath
 	}
 	if srcWS == "" {
-		srcWS = filepath.Join(s.cfg.WorkspaceRoot, owner, srcID)
+		srcWS = filepath.Join(s.cfg.WorkspaceRoot, src.OwnerID, srcID)
+	}
+	if _, err := os.Stat(srcWS); err != nil {
+		if os.IsNotExist(err) {
+			writeTextErr(c, http.StatusBadRequest, "source workspace not found")
+			return
+		}
+		writeTextErr(c, http.StatusInternalServerError, "source workspace: "+err.Error())
+		return
 	}
 	dstWS := filepath.Join(s.cfg.WorkspaceRoot, owner, newID)
-	_ = os.MkdirAll(dstWS, 0o755)
-	_ = copyDir(srcWS, dstWS)
+	if err := os.MkdirAll(dstWS, 0o755); err != nil {
+		writeTextErr(c, http.StatusInternalServerError, "failed to create workspace: "+err.Error())
+		return
+	}
+	crossOwner := src.OwnerID != owner
+	if crossOwner {
+		if err := copyWhitelistedWorkspace(srcWS, dstWS); err != nil {
+			_ = os.RemoveAll(dstWS)
+			writeTextErr(c, http.StatusInternalServerError, "failed to copy workspace: "+err.Error())
+			return
+		}
+	} else {
+		if err := copyDir(srcWS, dstWS); err != nil {
+			_ = os.RemoveAll(dstWS)
+			writeTextErr(c, http.StatusInternalServerError, "failed to copy workspace: "+err.Error())
+			return
+		}
+	}
 
 	now := nowMillis()
 	maxIters := 20
 	if src.MaxIters != nil {
 		maxIters = *src.MaxIters
 	}
+
+	// Cross-owner clones must not keep the source owner's resource bindings.
 	wsID := ""
-	if src.WorkspaceID != nil {
-		wsID = *src.WorkspaceID
+	var defEnv any
+	vaultJSON := "[]"
+	memJSON := "[]"
+	mcpJSON := deref(src.McpServersJSON)
+	bindingJSON := deref(src.ModelBindingJSON)
+	if !crossOwner {
+		if src.WorkspaceID != nil {
+			wsID = *src.WorkspaceID
+		}
+		defEnv = src.DefaultEnvironmentID
+		if src.DefaultVaultIDsJSON != nil {
+			vaultJSON = *src.DefaultVaultIDsJSON
+		}
+		if src.DefaultMemoryStoreIDsJSON != nil {
+			memJSON = *src.DefaultMemoryStoreIDsJSON
+		}
+	} else {
+		defEnv = nil
+		mcpJSON = mustJSON(scrubMcpServers(parseJSONRaw(mcpJSON)))
+		bindingJSON = mustJSON(scrubModelBinding(parseJSONRaw(bindingJSON)))
 	}
+
 	_, err = s.db.Pool.Exec(c.Request.Context(),
 		`INSERT INTO agents (owner_id, agent_id, workspace_path, workspace_id, name, description, category, sys_prompt, model,
 		 max_iters, tools_json, mcp_servers_json, skills_json, multiagent_json, model_binding_json,
@@ -460,51 +509,66 @@ func (s *Server) cloneAgent(c *gin.Context) {
 		 head_version, created_at, updated_at)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,1,$19,$19)`,
 		owner, newID, dstWS, nullStr(wsID), name, src.Description, src.Category, src.SysPrompt, src.Model,
-		maxIters, deref(src.ToolsJSON), deref(src.McpServersJSON), deref(src.SkillsJSON),
-		deref(src.MultiagentJSON), src.ModelBindingJSON,
-		src.DefaultEnvironmentID, src.DefaultVaultIDsJSON, src.DefaultMemoryStoreIDsJSON,
+		maxIters, deref(src.ToolsJSON), mcpJSON, deref(src.SkillsJSON),
+		deref(src.MultiagentJSON), nullStr(bindingJSON),
+		defEnv, vaultJSON, memJSON,
 		now)
 	if err != nil {
+		_ = os.RemoveAll(dstWS)
 		writeTextErr(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	var snap string
-	err = s.db.Pool.QueryRow(c.Request.Context(),
+	qerr := s.db.Pool.QueryRow(c.Request.Context(),
 		`SELECT snapshot_json FROM agent_versions WHERE owner_id=$1 AND agent_id=$2 AND version=$3`,
-		owner, srcID, src.HeadVersion).Scan(&snap)
-	if err != nil || snap == "" {
+		src.OwnerID, srcID, src.HeadVersion).Scan(&snap)
+	if qerr != nil || snap == "" {
 		snap = mustJSON(withModelBinding(s.agentSnapshot(owner, newID, name, deref(src.Description), deref(src.Category), deref(src.SysPrompt),
-			deref(src.Model), maxIters, parseJSONRaw(deref(src.ToolsJSON)), parseJSONRaw(deref(src.McpServersJSON)),
+			deref(src.Model), maxIters, parseJSONRaw(deref(src.ToolsJSON)), parseJSONRaw(mcpJSON),
 			parseJSONRaw(deref(src.SkillsJSON)), parseJSONRaw(deref(src.MultiagentJSON)), dstWS, wsID,
-			deref(src.DefaultEnvironmentID),
-			parseStringSlice(deref(src.DefaultVaultIDsJSON)),
-			parseStringSlice(deref(src.DefaultMemoryStoreIDsJSON)),
-			1, now, now), deref(src.ModelBindingJSON)))
+			"",
+			parseStringSlice(vaultJSON),
+			parseStringSlice(memJSON),
+			1, now, now), bindingJSON))
 	} else {
 		var m map[string]any
 		if jsonErr := jsonUnmarshal(snap, &m); jsonErr == nil {
 			m["id"] = newID
 			m["name"] = name
+			m["ownerId"] = owner
 			m["workspacePath"] = dstWS
 			m["workspaceId"] = nullStr(wsID)
 			m["version"] = 1
 			m["createdAt"] = now
 			m["updatedAt"] = now
 			m["forkOf"] = srcID
+			if crossOwner {
+				m["workspaceId"] = nil
+				m["defaultEnvironmentId"] = nil
+				m["defaultVaultIds"] = []string{}
+				m["defaultMemoryStoreIds"] = []string{}
+				m["mcpServers"] = scrubMcpServers(m["mcpServers"])
+				m["modelBinding"] = scrubModelBinding(m["modelBinding"])
+			}
 			snap = mustJSON(m)
 		}
 	}
-	_, _ = s.db.Pool.Exec(c.Request.Context(),
+	if _, verr := s.db.Pool.Exec(c.Request.Context(),
 		`INSERT INTO agent_versions (owner_id, agent_id, version, snapshot_json, created_at) VALUES ($1,$2,1,$3,$4)`,
-		owner, newID, snap, now)
+		owner, newID, snap, now); verr != nil {
+		_, _ = s.db.Pool.Exec(c.Request.Context(), `DELETE FROM agents WHERE owner_id=$1 AND agent_id=$2`, owner, newID)
+		_ = os.RemoveAll(dstWS)
+		writeTextErr(c, http.StatusInternalServerError, "failed to write agent version: "+verr.Error())
+		return
+	}
 
 	out, err := s.loadAgent(c.Request.Context(), owner, newID)
 	if err != nil {
 		writeErr(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, out.toJSON())
+	c.JSON(http.StatusOK, out.toViewerJSON(shareTierOwner))
 }
 
 func jsonUnmarshal(s string, v any) error {
@@ -624,6 +688,77 @@ func copyDir(src, dst string) error {
 			return err
 		}
 		defer in.Close()
+		out, err := os.Create(target)
+		if err != nil {
+			return err
+		}
+		defer out.Close()
+		_, err = io.Copy(out, in)
+		return err
+	})
+}
+
+// copyWhitelistedWorkspace copies only docs/skill text files for cross-owner clones.
+// Symlinks and non-regular files are refused so callers cannot exfiltrate host paths.
+func copyWhitelistedWorkspace(src, dst string) error {
+	srcRoot, err := filepath.Abs(src)
+	if err != nil {
+		return err
+	}
+	if resolved, rerr := filepath.EvalSymlinks(srcRoot); rerr == nil {
+		srcRoot = resolved
+	}
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		if !clonePathAllowed(rel) {
+			return nil
+		}
+		pathAbs, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		relSafe, err := filepath.Rel(srcRoot, pathAbs)
+		if err != nil || relSafe == ".." || strings.HasPrefix(relSafe, ".."+string(os.PathSeparator)) {
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		st, err := in.Stat()
+		if err != nil || !st.Mode().IsRegular() {
+			return nil
+		}
 		out, err := os.Create(target)
 		if err != nil {
 			return err
