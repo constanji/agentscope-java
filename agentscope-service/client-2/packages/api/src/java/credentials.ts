@@ -33,6 +33,8 @@ export interface CredentialSummary {
 	baseUrl?: string | null;
 	hasSecret: boolean;
 	maskedSecret?: string | null;
+	/** Manually saved model ids; not fetched until the user asks. */
+	models?: string[];
 	createdAt?: number;
 	updatedAt?: number;
 }
@@ -49,12 +51,16 @@ export interface CredentialPatchRequest {
 	/** Omit to keep the stored secret unchanged. */
 	secret?: string;
 	baseUrl?: string | null;
+	/** Replace the saved model-id list. Omit to leave it unchanged. */
+	models?: string[];
 }
 
 export interface CredentialValidateResult {
 	ok: boolean;
 	message?: string;
 	latencyMs?: number;
+	checks?: Record<string, unknown>;
+	checkedAt?: number;
 }
 
 export const javaCredentialApi = {
