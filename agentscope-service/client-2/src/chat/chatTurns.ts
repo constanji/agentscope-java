@@ -2,8 +2,7 @@ import type { Msg } from '@agentscope-ai/agentscope/message';
 
 /**
  * User turn + assistant replies for that turn.
- * Java Service has no regenerate / turn_path; UI always shows the latest reply.
- * Multiple replies may still appear in mock/history fixtures.
+ * Regenerates append sibling replies under the same user (no new user.message).
  */
 export type ChatTurn = {
 	turnId: string;
@@ -17,14 +16,18 @@ export function turnIdOf(msg: Msg): string | null {
 	return typeof raw === 'string' && raw ? raw : null;
 }
 
-function replySortKey(msg: Msg): number {
+export function revisionIndexOf(msg: Msg): number | null {
 	const raw = msg.metadata?.revision_index;
 	if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
 	if (typeof raw === 'string' && /^\d+$/.test(raw)) return Number(raw);
-	return Number.POSITIVE_INFINITY;
+	return null;
 }
 
-/** Pair each user message with its assistant replies (latest used for display). */
+function replySortKey(msg: Msg): number {
+	return revisionIndexOf(msg) ?? Number.POSITIVE_INFINITY;
+}
+
+/** Pair each user message with its assistant replies. */
 export function groupChatTurns(msgs: Msg[]): ChatTurn[] {
 	const users = new Map<string, Msg>();
 	const order: string[] = [];
@@ -61,7 +64,26 @@ export function groupChatTurns(msgs: Msg[]): ChatTurn[] {
 	}));
 }
 
-/** Latest assistant reply for a turn (Java has no turn_path selection). */
+/** Latest assistant reply for a turn (execution path when no viewer override). */
 export function latestReply(turn: ChatTurn): Msg | null {
 	return turn.replies.at(-1) ?? null;
+}
+
+/** Live generation wins; otherwise the viewer's pick, else the latest sibling. */
+export function selectedReplyId(
+	turn: ChatTurn,
+	viewed: Record<string, string>,
+): string | null {
+	const latest = turn.replies.at(-1);
+	if (latest && !latest.finished_at) return latest.id;
+	const viewedId = viewed[turn.turnId];
+	if (viewedId && turn.replies.some((item) => item.id === viewedId)) {
+		return viewedId;
+	}
+	return latest?.id ?? null;
+}
+
+export function nextRevisionIndex(turn: ChatTurn): number {
+	const indexes = turn.replies.map((item) => revisionIndexOf(item) ?? 0);
+	return (indexes.length ? Math.max(...indexes) : 0) + 1;
 }

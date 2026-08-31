@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ContentBlock, Msg, ToolCallBlock } from '@agentscope-ai/agentscope/message';
-import { getTextContent } from '@agentscope-ai/agentscope/message';
+import { AssistantMsg, getTextContent } from '@agentscope-ai/agentscope/message';
 import {
+	javaAgentApi,
+	javaSessionApi,
 	listEvents,
 	postInterrupt,
+	postRegenerate,
 	postToolConfirmation,
 	postUserMessage,
 	streamEvents,
 	type EventStreamHandle,
 	type SessionEvent,
+	ApiError,
 } from '@web/api';
+import { groupChatTurns, nextRevisionIndex, turnIdOf } from '@/chat/chatTurns';
 import {
 	mergeSessionEventsBySeq,
 	projectRuntimeEvents,
@@ -17,12 +22,25 @@ import {
 	type ReplyPhase,
 	type StreamConnectionState,
 } from '@/chat/javaSessionEvents';
-import { notifySessionsTouched } from '@/lib/sessionsSync';
+import { PENDING_REPLY_ID } from '@/chat/replyVisualState';
+import { resolveModelName } from '@/chat/resolveModelName';
+import i18n from '@/i18n';
+import {
+	notifySessionsTouched,
+	subscribeSessionsTouched,
+} from '@/lib/sessionsSync';
+import { toast } from 'sonner';
 
 export type { ReplyPhase, StreamConnectionState } from '@/chat/javaSessionEvents';
 export { PENDING_REPLY_ID } from '@/chat/replyVisualState';
 
 const EVENT_DELTAS = ['agent.message', 'agent.thinking', 'agent.tool_use'];
+const TURN_DONE_EVENTS = new Set([
+	'session.status_idle',
+	'session.interrupted',
+	'session.error',
+	'session.status_terminated',
+]);
 
 function payloadText(payload?: Record<string, unknown>): string {
 	if (!payload) return '';
@@ -42,10 +60,67 @@ export function useMessages(agentId: string | null, sessionId: string | null) {
 	const [reconnectCount, setReconnectCount] = useState(0);
 	const [phaseOverride, setPhaseOverride] = useState<ReplyPhase | null>(null);
 	const [agentName] = useState('assistant');
+	const [modelName, setModelName] = useState<string | null>(null);
 
 	const eventsRef = useRef<SessionEvent[]>([]);
 	const lastSeqRef = useRef(0);
 	const seenIdsRef = useRef(new Set<string>());
+	const modelFetchGenRef = useRef(0);
+	/** Wall-clock when the current send started, so the pending bubble can tick. */
+	const pendingStartedAtRef = useRef<number | null>(null);
+
+	const refreshModelName = useCallback(async (aid: string, sid: string) => {
+		const gen = ++modelFetchGenRef.current;
+		try {
+			const session = await javaSessionApi.get(sid);
+			if (gen !== modelFetchGenRef.current) return;
+
+			const fromOverrides = resolveModelName({
+				agentOverridesJson: session.agentOverridesJson,
+			});
+			if (fromOverrides) {
+				setModelName(fromOverrides);
+				return;
+			}
+			const effective = session.effectiveModel?.trim();
+			if (effective) {
+				setModelName(effective);
+				return;
+			}
+
+			if (session.agentVersion != null) {
+				try {
+					const pinned = await javaAgentApi.getVersion(aid, session.agentVersion);
+					if (gen !== modelFetchGenRef.current) return;
+					const snap = (pinned.snapshot ?? {}) as {
+						model?: string;
+						modelBinding?: { model?: string | null } | null;
+					};
+					const fromVersion = resolveModelName({
+						agentModelBinding: snap.modelBinding,
+						agentModel: snap.model,
+					});
+					if (fromVersion) {
+						setModelName(fromVersion);
+						return;
+					}
+				} catch {
+					// Fall back to agent head when version snapshot is unavailable (e.g. RUN).
+				}
+			}
+
+			const agent = await javaAgentApi.get(aid);
+			if (gen !== modelFetchGenRef.current) return;
+			setModelName(
+				resolveModelName({
+					agentModelBinding: agent.modelBinding,
+					agentModel: agent.model,
+				}),
+			);
+		} catch {
+			if (gen === modelFetchGenRef.current) setModelName(null);
+		}
+	}, []);
 
 	const applyEvents = useCallback((next: SessionEvent[]) => {
 		const merged = mergeSessionEventsBySeq(next);
@@ -96,6 +171,8 @@ export function useMessages(agentId: string | null, sessionId: string | null) {
 			setLoadedKey(null);
 			setConnectionState('connected');
 			setPhaseOverride(null);
+			setModelName(null);
+			pendingStartedAtRef.current = null;
 			return;
 		}
 
@@ -105,7 +182,10 @@ export function useMessages(agentId: string | null, sessionId: string | null) {
 		setConnectionState('connecting');
 		setReconnectCount(0);
 		setPhaseOverride(null);
+		setModelName(null);
+		pendingStartedAtRef.current = null;
 		applyEvents([]);
+		void refreshModelName(agentId, sessionId);
 
 		void (async () => {
 			try {
@@ -129,10 +209,8 @@ export function useMessages(agentId: string | null, sessionId: string | null) {
 					if (cancelled) return;
 					setConnectionState('connected');
 					ingest(event);
-					if (
-						event.type === 'session.status_idle' ||
-						event.type === 'session.interrupted'
-					) {
+					if (TURN_DONE_EVENTS.has(event.type)) {
+						pendingStartedAtRef.current = null;
 						setPhaseOverride(null);
 					}
 					if (event.type === 'user.message') {
@@ -162,14 +240,47 @@ export function useMessages(agentId: string | null, sessionId: string | null) {
 			stream?.close();
 			stream = null;
 		};
-	}, [agentId, sessionId, applyEvents, ingest]);
+	}, [agentId, sessionId, applyEvents, ingest, refreshModelName]);
+
+	useEffect(() => {
+		if (!agentId || !sessionId) return;
+		return subscribeSessionsTouched((touchedId) => {
+			if (touchedId && touchedId !== sessionId) return;
+			void refreshModelName(agentId, sessionId);
+		});
+	}, [agentId, sessionId, refreshModelName]);
 
 	const projected = useMemo(() => projectRuntimeEvents(events), [events]);
-	const msgs: Msg[] = useMemo(
-		() => projectToClientMsgs(projected.messages, agentName),
-		[projected.messages, agentName],
-	);
 	const phase: ReplyPhase = phaseOverride ?? projected.phase;
+	const msgs: Msg[] = useMemo(() => {
+		const base = projectToClientMsgs(projected.messages, agentName);
+		const streaming = phase === 'streaming' || phase === 'interrupting';
+		const hasLiveAssistant = base.some(
+			(message) =>
+				message.role === 'assistant' && !message.finished_at && !message.finished_reason,
+		);
+		if (!streaming || hasLiveAssistant) {
+			return base.filter((message) => message.id !== PENDING_REPLY_ID);
+		}
+		const started = pendingStartedAtRef.current ?? Date.now();
+		const lastUser = [...base].reverse().find((message) => message.role === 'user');
+		const turns = groupChatTurns(base);
+		const lastTurn = turns.at(-1);
+		const pending = AssistantMsg({
+			id: PENDING_REPLY_ID,
+			name: agentName,
+			content: [],
+			created_at: new Date(started).toISOString(),
+		});
+		if (lastUser) {
+			pending.metadata = {
+				...(pending.metadata ?? {}),
+				turn_id: lastTurn?.turnId ?? lastUser.id,
+				revision_index: lastTurn ? nextRevisionIndex(lastTurn) : 1,
+			};
+		}
+		return [...base.filter((message) => message.id !== PENDING_REPLY_ID), pending];
+	}, [projected.messages, agentName, phase]);
 
 	const send = useCallback(
 		async (content: ContentBlock[]) => {
@@ -185,6 +296,7 @@ export function useMessages(agentId: string | null, sessionId: string | null) {
 				}) ?? ''
 			).trim();
 			if (!text) return;
+			pendingStartedAtRef.current = Date.now();
 			setPhaseOverride('streaming');
 			setError(null);
 			const optimistic: SessionEvent = {
@@ -200,6 +312,7 @@ export function useMessages(agentId: string | null, sessionId: string | null) {
 			try {
 				await postUserMessage(sessionId, text);
 			} catch (e) {
+				pendingStartedAtRef.current = null;
 				setError(e instanceof Error ? e : new Error(String(e)));
 				setPhaseOverride(null);
 				throw e;
@@ -246,6 +359,49 @@ export function useMessages(agentId: string | null, sessionId: string | null) {
 		}
 	}, [sessionId]);
 
+	const retry = useCallback(
+		async (failed?: Msg) => {
+			if (!sessionId) return;
+			if (pendingStartedAtRef.current != null) return;
+			const timeline = projectToClientMsgs(
+				projectRuntimeEvents(eventsRef.current).messages,
+				agentName,
+			);
+			const assistant =
+				failed ??
+				[...timeline]
+					.reverse()
+					.find((m) => m.role === 'assistant' && Boolean(m.finished_reason));
+			if (!assistant || assistant.role !== 'assistant' || !assistant.finished_reason) {
+				toast.error(i18n.t('messageBubble.retryUnavailable'));
+				return;
+			}
+			const turns = groupChatTurns(timeline);
+			const lastTurn = turns.at(-1);
+			const turnId = turnIdOf(assistant) ?? lastTurn?.turnId;
+			if (!lastTurn || !turnId || lastTurn.turnId !== turnId) {
+				toast.error(i18n.t('messageBubble.regenerateUnavailable'));
+				return;
+			}
+			pendingStartedAtRef.current = Date.now();
+			setPhaseOverride('streaming');
+			setError(null);
+			try {
+				await postRegenerate(sessionId, assistant.id);
+			} catch (e) {
+				pendingStartedAtRef.current = null;
+				setPhaseOverride(null);
+				if (e instanceof ApiError && e.status === 409) {
+					toast.error(i18n.t('messageBubble.regenerateUnavailable'));
+					return;
+				}
+				setError(e instanceof Error ? e : new Error(String(e)));
+				throw e;
+			}
+		},
+		[agentName, sessionId],
+	);
+
 	const loading =
 		agentId !== null && sessionId !== null && loadedKey !== `${agentId}:${sessionId}`;
 
@@ -256,10 +412,11 @@ export function useMessages(agentId: string | null, sessionId: string | null) {
 		connectionState,
 		reconnectCount,
 		lastEventType: projected.lastEventType,
-		modelName: null as string | null,
+		modelName,
 		error,
 		send,
 		onUserConfirm,
+		retry,
 		abort: () => {
 			void interrupt();
 		},

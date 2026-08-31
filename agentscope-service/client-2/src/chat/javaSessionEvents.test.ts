@@ -200,6 +200,25 @@ describe('projectRuntimeEvents', () => {
     expect(withError.messages.some((m) => m.role === 'assistant')).toBe(true);
     expect(withError.messages.some((m) => m.role === 'error')).toBe(true);
     expect(withError.phase).toBe('idle');
+    expect(withError.messages.find((m) => m.role === 'assistant')?.error).toContain('boom');
+    const errorMsgs = projectToClientMsgs(withError.messages);
+    const failed = errorMsgs.find((m) => m.role === 'assistant');
+    expect(failed?.finished_reason).toBe('error');
+    expect(failed?.error?.message).toContain('boom');
+
+    const errorOnly = projectRuntimeEvents([
+      evt({ id: 'u', seq: 1, type: 'user.message', payload: { text: 'Hi' } }),
+      evt({
+        id: 'err',
+        seq: 2,
+        type: 'session.error',
+        payload: { error: { code: 'model_unavailable', message: 'bind a credential' } },
+      }),
+    ]);
+    expect(errorOnly.messages.find((m) => m.role === 'assistant')?.error).toContain('bind a credential');
+    expect(projectToClientMsgs(errorOnly.messages).find((m) => m.role === 'assistant')?.finished_reason).toBe(
+      'error',
+    );
 
     const interrupted = projectRuntimeEvents([
       evt({ id: 'u', seq: 1, type: 'user.message', payload: { text: 'Hi' } }),
@@ -208,6 +227,29 @@ describe('projectRuntimeEvents', () => {
     ]);
     expect(interrupted.messages[1].closed).toBe(true);
     expect(interrupted.phase).toBe('idle');
+  });
+
+  it('closes the assistant on session.status_idle so the footer can render', () => {
+    const start = 1_700_000_000_000;
+    const state = projectRuntimeEvents([
+      evt({ id: 'u', seq: 1, type: 'user.message', payload: { text: 'Hi' }, createdAt: start }),
+      evt({
+        id: 'am',
+        seq: 2,
+        type: 'agent.message',
+        payload: { text: 'Hello' },
+        createdAt: start + 1_000,
+      }),
+      evt({ id: 'idle', seq: 3, type: 'session.status_idle', createdAt: start + 8_000 }),
+    ]);
+    expect(state.phase).toBe('idle');
+    expect(state.messages[1]?.closed).toBe(true);
+    const msgs = projectToClientMsgs(state.messages);
+    expect(msgs[1]?.finished_at).toBeTruthy();
+    expect(msgs[1]?.finished_reason).toBe('completed');
+    expect(
+      new Date(msgs[1]!.finished_at!).getTime() - new Date(msgs[1]!.created_at).getTime(),
+    ).toBe(7_000);
   });
 });
 
@@ -243,5 +285,55 @@ describe('projectToClientMsgs', () => {
     expect(msgs[1]?.role).toBe('assistant');
     const tool = msgs[1]?.content.find((b) => b.type === 'tool_call');
     expect(tool).toMatchObject({ type: 'tool_call', id: 'call_x', state: 'asking' });
+  });
+
+  it('gives tool_result the same id as tool_call so they collapse into one group', () => {
+    const state = projectRuntimeEvents([
+      evt({ id: 'u', seq: 1, type: 'user.message', payload: { text: 'Load skill' } }),
+      evt({
+        id: 'tu',
+        seq: 2,
+        type: 'agent.tool_use',
+        payload: { id: 'call_1', name: 'load_skill_through_path', input: { path: 'x' } },
+      }),
+      evt({
+        id: 'tr',
+        seq: 3,
+        type: 'agent.tool_result',
+        payload: { tool_use_id: 'call_1', output: 'loaded' },
+      }),
+      evt({ id: 'am', seq: 4, type: 'agent.message', payload: { text: 'Skill ready.' } }),
+      evt({ id: 'idle', seq: 5, type: 'session.status_idle' }),
+    ]);
+    const msgs = projectToClientMsgs(state.messages);
+    const content = msgs[1]?.content ?? [];
+    const call = content.find((b) => b.type === 'tool_call');
+    const result = content.find((b) => b.type === 'tool_result');
+    expect(call?.id).toBe('call_1');
+    expect(result?.id).toBe('call_1');
+  });
+
+  it('keeps regenerate siblings on the same user turn', () => {
+    const state = projectRuntimeEvents([
+      evt({ id: 'u', seq: 1, type: 'user.message', payload: { text: 'Hi' } }),
+      evt({ id: 'a1', seq: 2, type: 'agent.message', payload: { text: 'v1' } }),
+      evt({ id: 'idle1', seq: 3, type: 'session.status_idle' }),
+      evt({ id: 'regen', seq: 4, type: 'user.regenerate', payload: { text: 'Hi' } }),
+      evt({ id: 'a2', seq: 5, type: 'agent.message', payload: { text: 'v2' } }),
+      evt({ id: 'idle2', seq: 6, type: 'session.status_idle' }),
+    ]);
+    const assistants = state.messages.filter((m) => m.role === 'assistant');
+    expect(assistants).toHaveLength(2);
+    expect(assistants[0]?.closed).toBe(true);
+    expect(assistants[1]?.closed).toBe(true);
+    expect(state.messages.filter((m) => m.role === 'user')).toHaveLength(1);
+    const msgs = projectToClientMsgs(state.messages);
+    expect(msgs.filter((m) => m.role === 'user')).toHaveLength(1);
+    const replies = msgs.filter((m) => m.role === 'assistant');
+    expect(replies).toHaveLength(2);
+    expect(replies[0]?.metadata?.turn_id).toBe('u');
+    expect(replies[1]?.metadata?.turn_id).toBe('u');
+    expect(replies[0]?.metadata?.revision_index).toBe(1);
+    expect(replies[1]?.metadata?.revision_index).toBe(2);
   });
 });

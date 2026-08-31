@@ -1,6 +1,6 @@
 import { CheckCircleOutlined, LoadingOutlined, StopOutlined, WarningOutlined } from '@ant-design/icons';
 import { Skeleton, Tag } from 'antd';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { Msg } from '@agentscope-ai/agentscope/message';
 import { projectReplyVisualState } from '@/chat/replyVisualState';
@@ -35,13 +35,26 @@ export function MessageActivity({
 	compact = false,
 }: ActivityProps) {
 	const { t } = useTranslation();
+	const startedAtRef = useRef<number | null>(null);
 	const [now, setNow] = useState(() => Date.now());
 	useEffect(() => {
-		if (phase === 'idle' && !loading) return;
+		if (phase === 'idle' && !loading) {
+			startedAtRef.current = null;
+			return;
+		}
+		if (startedAtRef.current == null) {
+			startedAtRef.current = message?.created_at
+				? new Date(message.created_at).getTime()
+				: Date.now();
+		}
 		setNow(Date.now());
 		const id = window.setInterval(() => setNow(Date.now()), 1000);
 		return () => window.clearInterval(id);
-	}, [loading, phase]);
+	}, [loading, message?.created_at, phase]);
+
+	const created = message?.created_at
+		? new Date(message.created_at).getTime()
+		: (startedAtRef.current ?? now);
 
 	const snap = projectReplyVisualState({
 		message,
@@ -53,6 +66,7 @@ export function MessageActivity({
 		loadingHistory: loading,
 		now,
 	});
+	const elapsedMs = Math.max(0, now - created);
 
 	const running =
 		snap.state !== 'idle' && snap.state !== 'completed' && snap.state !== 'error';
@@ -76,7 +90,7 @@ export function MessageActivity({
 			<div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
 				{icon}
 				<span>{t(snap.titleKey, snap.titleParams)}</span>
-				<span className="tabular-nums">{formatElapsed(snap.elapsedMs)}</span>
+				<span className="tabular-nums">{formatElapsed(elapsedMs)}</span>
 			</div>
 		);
 	}
@@ -87,10 +101,12 @@ export function MessageActivity({
 				{icon}
 				<span>{t(snap.titleKey, snap.titleParams)}</span>
 				<Tag bordered={false} color={color}>
-					{formatElapsed(snap.elapsedMs)}
+					{formatElapsed(elapsedMs)}
 				</Tag>
 			</div>
-			{snap.showSkeleton ? <Skeleton active title={false} paragraph={{ rows: 2 }} /> : null}
+			{running && snap.emptyContent && elapsedMs >= 300 ? (
+				<Skeleton active title={false} paragraph={{ rows: 2 }} />
+			) : null}
 		</div>
 	);
 }

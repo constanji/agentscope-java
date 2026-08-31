@@ -13,6 +13,7 @@ import {
 	ArrowUp,
 	Bot,
 	CheckCircle,
+	ChevronLeft,
 	ChevronRight,
 	CirclePlay,
 	Copy,
@@ -21,6 +22,7 @@ import {
 	TriangleAlert,
 } from 'lucide-react';
 import { Actions, Bubble as XBubble, Think, ThoughtChain } from '@ant-design/x';
+import { RedoOutlined } from '@ant-design/icons';
 import { Button, Skeleton, Space } from 'antd';
 import mime from 'mime';
 import { useEffect, useRef, useState } from 'react';
@@ -437,6 +439,13 @@ interface MessageBubbleProps {
 		rules?: ToolCallBlock['suggested_rules'],
 	) => void | Promise<void>;
 	onInterrupt?: () => void;
+	onRetry?: (message?: Msg) => void;
+	revision?: {
+		index: number;
+		total: number;
+		onPrev: () => void;
+		onNext: () => void;
+	};
 }
 
 /**
@@ -466,6 +475,8 @@ export function ASMessageBubble({
 	modelName,
 	onUserConfirm,
 	onInterrupt,
+	onRetry,
+	revision,
 }: MessageBubbleProps) {
 	const isUser = message.role === 'user';
 	const { t, i18n } = useTranslation();
@@ -473,7 +484,8 @@ export function ASMessageBubble({
 	const [speaking, setSpeaking] = useState(false);
 	const [feedback, setFeedback] = useState<FeedbackValue>(() => loadFeedback(message.id));
 
-	const isRunning = !message.finished_at && !message.finished_reason;
+	const isRunning =
+		phase !== 'idle' && !message.finished_at && !message.finished_reason;
 	const hasUsage =
 		!!message.usage &&
 		((message.usage.input_tokens ?? 0) > 0 || (message.usage.output_tokens ?? 0) > 0);
@@ -590,6 +602,18 @@ export function ASMessageBubble({
 				/>
 			),
 		},
+		...(onRetry
+			? [
+					{
+						key: 'retry',
+						label: t('messageBubble.retry'),
+						icon: <RedoOutlined />,
+						onItemClick: () => {
+							void onRetry(message);
+						},
+					},
+				]
+			: []),
 	];
 
 	const headerStatus = !isUser ? (
@@ -619,6 +643,34 @@ export function ASMessageBubble({
 					)}
 				</span>
 			)}
+			{revision && revision.total > 1 ? (
+				<div className="flex items-center gap-0.5 text-xs text-muted-foreground">
+					<button
+						type="button"
+						className="inline-flex size-5 items-center justify-center rounded-sm hover:bg-muted hover:text-foreground disabled:opacity-30"
+						aria-label={t('messageBubble.prevRevision')}
+						disabled={revision.index <= 1}
+						onClick={revision.onPrev}
+					>
+						<ChevronLeft className="size-3.5" />
+					</button>
+					<span className="min-w-[2.5rem] text-center tabular-nums">
+						{t('messageBubble.revisionOf', {
+							current: revision.index,
+							total: revision.total,
+						})}
+					</span>
+					<button
+						type="button"
+						className="inline-flex size-5 items-center justify-center rounded-sm hover:bg-muted hover:text-foreground disabled:opacity-30"
+						aria-label={t('messageBubble.nextRevision')}
+						disabled={revision.index >= revision.total}
+						onClick={revision.onNext}
+					>
+						<ChevronRight className="size-3.5" />
+					</button>
+				</div>
+			) : null}
 		</div>
 	) : null;
 
@@ -703,6 +755,18 @@ export function ASMessageBubble({
 									<Button size="small" onClick={() => void copyError()}>
 										{copied ? t('messageBubble.copied') : t('messageBubble.copyError')}
 									</Button>
+									{onRetry ? (
+										<Button
+											size="small"
+											type="primary"
+											title={t('messageBubble.regenerateHint')}
+											onClick={() => {
+												void onRetry(message);
+											}}
+										>
+											{t('messageBubble.retry')}
+										</Button>
+									) : null}
 								</div>
 							</AlertDescription>
 						</Alert>

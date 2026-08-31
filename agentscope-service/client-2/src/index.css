@@ -244,27 +244,37 @@ svg.lucide {
 }
 
 /* Compact 3-line preview inside the conversation outline card. */
-.outline-preview.cn-markdown {
+.outline-preview.cn-markdown,
+.outline-preview .cn-markdown {
 	display: -webkit-box;
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: 3;
 	overflow: hidden;
-	font-size: 0.75rem;
-	line-height: 1.25rem;
+	font-size: 0.75rem !important;
+	line-height: 1.125rem !important;
 }
 
-.outline-preview.cn-markdown :is(h1, h2, h3, h4, h5, h6, p, ul, ol, li, blockquote) {
+.outline-preview.cn-markdown > *,
+.outline-preview .cn-markdown > * {
+	margin-top: 0 !important;
+	margin-bottom: 0 !important;
+}
+
+.outline-preview.cn-markdown :is(h1, h2, h3, h4, h5, h6, p, ul, ol, li, blockquote, strong, span, a),
+.outline-preview .cn-markdown :is(h1, h2, h3, h4, h5, h6, p, ul, ol, li, blockquote, strong, span, a) {
 	margin: 0;
-	font-size: inherit;
-	line-height: inherit;
+	font-size: inherit !important;
+	line-height: inherit !important;
 }
 
-.outline-preview.cn-markdown :is(h1, h2, h3, h4, h5, h6, strong) {
+.outline-preview.cn-markdown :is(h1, h2, h3, h4, h5, h6, strong),
+.outline-preview .cn-markdown :is(h1, h2, h3, h4, h5, h6, strong) {
 	font-weight: 600;
 	color: var(--foreground);
 }
 
-.outline-preview.cn-markdown :is(pre, code) {
+.outline-preview.cn-markdown :is(pre, code),
+.outline-preview .cn-markdown :is(pre, code) {
 	display: inline;
 	margin: 0;
 	padding: 0;
@@ -276,11 +286,13 @@ svg.lucide {
 	overflow: visible;
 }
 
-.outline-preview.cn-markdown :is(button, img, table, hr, .katex-display, [class*='code-block'], [data-code-block]) {
+.outline-preview.cn-markdown :is(button, img, table, hr, .katex-display, [class*='code-block'], [data-code-block]),
+.outline-preview .cn-markdown :is(button, img, table, hr, .katex-display, [class*='code-block'], [data-code-block]) {
 	display: none;
 }
 
-.outline-preview.cn-markdown a {
+.outline-preview.cn-markdown a,
+.outline-preview .cn-markdown a {
 	color: inherit;
 	text-decoration: none;
 }

@@ -1,4 +1,5 @@
 import type { ContentBlock, Msg, ToolCallBlock } from '@agentscope-ai/agentscope/message';
+import { ArrowDownIcon } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 
 import { ChatComposer } from './ChatComposer';
@@ -7,6 +8,7 @@ import { EmptySessionPrompts, MessageTimeline } from './MessageTimeline';
 import type { TextInputRef, SkillSuggestion } from '@/components/chat/TextInput.tsx';
 import {
 	MessageScroller,
+	MessageScrollerButton,
 	MessageScrollerContent,
 	MessageScrollerProvider,
 	MessageScrollerViewport,
@@ -15,10 +17,26 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { MessageActivity } from '@/components/chat/MessageActivity.tsx';
 import { useClientSettings } from '@/hooks/useClientSettings';
 import type { ReplyPhase, StreamConnectionState } from '@/hooks/useMessages';
+import { useTranslation } from '@/i18n/useI18n';
 import { cn } from '@/lib/utils';
 
 /** How long a load may run before it is worth showing a spinner. */
 const SPINNER_DELAY_MS = 150;
+
+function NewOutputHint() {
+	const { t } = useTranslation();
+	return (
+		<MessageScrollerButton
+			direction="end"
+			variant="secondary"
+			size="sm"
+			className="h-8 gap-1.5 rounded-full border px-3 shadow-md"
+		>
+			<ArrowDownIcon className="size-3.5" />
+			{t('chat.newOutput')}
+		</MessageScrollerButton>
+	);
+}
 
 interface ChatContentProps {
 	msgs: Msg[];
@@ -36,6 +54,7 @@ interface ChatContentProps {
 		replyId: string,
 		rules?: ToolCallBlock['suggested_rules'],
 	) => Promise<void>;
+	onRetry?: (message?: Msg) => void;
 	agentName?: string | null;
 	autoComplete?: (input: string) => string | null;
 	className?: string;
@@ -63,6 +82,7 @@ const ChatContentComponent: React.FC<ChatContentProps> = ({
 	disabled,
 	onSend,
 	onUserConfirm,
+	onRetry,
 	agentName,
 	autoComplete,
 	className,
@@ -169,10 +189,12 @@ const ChatContentComponent: React.FC<ChatContentProps> = ({
 											modelName={modelName}
 											onUserConfirm={onUserConfirm}
 											onInterrupt={onInterrupt}
+											onRetry={onRetry}
 											onSend={onSend}
 										/>
 									</MessageScrollerContent>
 								</MessageScrollerViewport>
+								<NewOutputHint />
 							</MessageScroller>
 							<ConversationOutline msgs={msgs} />
 						</MessageScrollerProvider>

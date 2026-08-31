@@ -9,6 +9,8 @@ export interface ManagedSession {
 	agentVersion?: number | null;
 	agentRefType?: string;
 	agentOverridesJson?: string | null;
+	/** Scrubbed model id resolved server-side for chat chrome (safe for RUN). */
+	effectiveModel?: string | null;
 	environmentId: string;
 	memoryStoreIds?: string[];
 	vaultIds?: string[];
@@ -26,7 +28,8 @@ export interface ManagedSession {
  */
 export interface CreateManagedSessionRequest {
 	agent: string | { type?: string; id: string; version?: number };
-	environmentId: string;
+	/** Optional: control plane provisions a per-user local Environment when omitted. */
+	environmentId?: string;
 	memoryStoreIds?: string[];
 	vaultIds?: string[];
 }
@@ -71,6 +74,18 @@ export const javaSessionApi = {
 			method: 'PATCH',
 			body,
 		}),
+
+	archive: (id: string) =>
+		javaRequest<ManagedSession>(
+			`/api/sessions/${encodeURIComponent(id)}/archive`,
+			{ method: 'POST' },
+		),
+
+	restore: (id: string) =>
+		javaRequest<ManagedSession>(
+			`/api/sessions/${encodeURIComponent(id)}/restore`,
+			{ method: 'POST' },
+		),
 
 	delete: (id: string) =>
 		javaRequest<void>(`/api/sessions/${encodeURIComponent(id)}`, {

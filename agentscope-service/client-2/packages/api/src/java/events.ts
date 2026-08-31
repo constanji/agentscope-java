@@ -178,6 +178,19 @@ export async function postUserMessage(
 	return postEvents(sessionId, [{ type: 'user.message', payload: { text } }]);
 }
 
+/** Re-run the last user turn without appending another user.message. */
+export async function postRegenerate(
+	sessionId: string,
+	sourceReplyId?: string,
+): Promise<SessionEvent[]> {
+	return postEvents(sessionId, [
+		{
+			type: 'user.regenerate',
+			payload: sourceReplyId ? { source_reply_id: sourceReplyId } : {},
+		},
+	]);
+}
+
 export async function postInterrupt(sessionId: string): Promise<SessionEvent[]> {
 	return postEvents(sessionId, [{ type: 'user.interrupt', payload: {} }]);
 }

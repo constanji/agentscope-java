@@ -6,7 +6,7 @@ import {
 	type ToolCallBlock,
 } from '@agentscope-ai/agentscope/message';
 import { BarChart3, BookOpenCheck, Code2, FileSearch, GitBranch, Network, Search, TriangleAlert, Workflow } from 'lucide-react';
-import React, { useMemo, type ReactNode } from 'react';
+import React, { useMemo, useState, type ReactNode } from 'react';
 
 import { ASMessageBubble } from './ASMessageBubble';
 import { ConnectionActivity, MessageActivity } from './MessageActivity';
@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert.tsx';
 import { MessageScrollerItem } from '@/components/ui/message-scroller.tsx';
 import type { ReplyPhase, StreamConnectionState } from '@/chat/replyVisualState';
-import { groupChatTurns, latestReply } from '@/chat/chatTurns';
+import { groupChatTurns, selectedReplyId } from '@/chat/chatTurns';
 import { useTranslation } from '@/i18n/useI18n';
 import { cn } from '@/lib/utils';
 
@@ -33,6 +33,7 @@ type TimelineProps = {
 		rules?: ToolCallBlock['suggested_rules'],
 	) => Promise<void>;
 	onInterrupt?: () => void;
+	onRetry?: (message?: Msg) => void;
 	onSend: (content: ContentBlock[]) => void | Promise<void>;
 };
 
@@ -46,13 +47,16 @@ export function MessageTimeline({
 	modelName,
 	onUserConfirm,
 	onInterrupt,
+	onRetry,
 	onSend,
 }: TimelineProps) {
 	const { t } = useTranslation();
 	const turns = useMemo(() => groupChatTurns(msgs), [msgs]);
+	const [viewedReplyId, setViewedReplyId] = useState<Record<string, string>>({});
 	const hasRunningAssistant = msgs.some(
 		(message) => message.role === 'assistant' && !message.finished_at,
 	);
+	const lastTurnId = turns.at(-1)?.turnId;
 	const last = msgs[msgs.length - 1];
 
 	return (
@@ -63,7 +67,23 @@ export function MessageTimeline({
 				count={reconnectCount}
 			/>
 			{turns.map((turn) => {
-				const reply = latestReply(turn);
+				const selectedId = selectedReplyId(turn, viewedReplyId);
+				const selected = turn.replies.find((item) => item.id === selectedId) ?? null;
+				const selectedIndex = selected
+					? turn.replies.findIndex((item) => item.id === selected.id)
+					: -1;
+				const canRegenerate =
+					!!onRetry &&
+					phase === 'idle' &&
+					turn.turnId === lastTurnId &&
+					!!selected?.finished_reason;
+				const switchRevision = (delta: number) => {
+					if (selectedIndex < 0) return;
+					const next = turn.replies[selectedIndex + delta];
+					if (next) {
+						setViewedReplyId((prev) => ({ ...prev, [turn.turnId]: next.id }));
+					}
+				};
 				return (
 					<React.Fragment key={turn.turnId}>
 						<MessageScrollerItem messageId={turn.user.id} className="scroll-mt-3">
@@ -79,10 +99,10 @@ export function MessageTimeline({
 								onInterrupt={onInterrupt}
 							/>
 						</MessageScrollerItem>
-						{reply ? (
-							<MessageScrollerItem messageId={reply.id}>
+						{selected ? (
+							<MessageScrollerItem messageId={selected.id}>
 								<ASMessageBubble
-									message={reply}
+									message={selected}
 									agentName={agentName}
 									phase={phase}
 									connectionState={connectionState}
@@ -91,6 +111,17 @@ export function MessageTimeline({
 									modelName={modelName}
 									onUserConfirm={onUserConfirm}
 									onInterrupt={onInterrupt}
+									onRetry={canRegenerate ? onRetry : undefined}
+									revision={
+										turn.replies.length > 1 && selectedIndex >= 0
+											? {
+													index: selectedIndex + 1,
+													total: turn.replies.length,
+													onPrev: () => switchRevision(-1),
+													onNext: () => switchRevision(1),
+												}
+											: undefined
+									}
 								/>
 							</MessageScrollerItem>
 						) : null}

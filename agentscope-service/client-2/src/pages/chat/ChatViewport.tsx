@@ -3,10 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
-import { javaAgentApi, javaAgentSkillApi, agentWorkspaceApi } from '@web/api';
+import { javaAgentApi, javaAgentSkillApi, agentWorkspaceApi, javaSessionApi } from '@web/api';
 import { ChatContent } from '@/components/chat/ChatContent.tsx';
-import { SessionModelPicker } from '@/components/chat/SessionModelPicker';
-import { EnvironmentPickerDialog } from '@/components/dialog/EnvironmentPickerDialog';
 import { AgentSelect } from '@/components/select/AgentSelect';
 import { workspacePathToPreviewUrl } from '@/chat/composeUserMessage';
 import { useAgents } from '@/hooks/useAgents';
@@ -41,15 +39,10 @@ export function ChatViewport({ agentId, sessionId }: ChatViewportProps) {
 		content: ContentBlock[];
 	} | null>(null);
 	const creatingSessionRef = useRef(false);
-	const [envPickerOpen, setEnvPickerOpen] = useState(false);
-	const [pendingCreate, setPendingCreate] = useState<{
-		agentId: string;
-		content: ContentBlock[];
-		defaultEnvironmentId?: string | null;
-	} | null>(null);
 	const [skillSuggestions, setSkillSuggestions] = useState<
 		Array<{ id: string; name: string; display_name?: string; description?: string }>
 	>([]);
+	const [sessionArchived, setSessionArchived] = useState(false);
 
 	const {
 		msgs,
@@ -61,10 +54,38 @@ export function ChatViewport({ agentId, sessionId }: ChatViewportProps) {
 		modelName,
 		send: sendToSession,
 		onUserConfirm,
+		retry,
 		interrupt,
 	} = useMessages(agentId, sessionId);
 
 	const view = sessions.find((v) => v.session.id === sessionId) ?? null;
+
+	useEffect(() => {
+		if (!sessionId) {
+			setSessionArchived(false);
+			return;
+		}
+		if (view) {
+			setSessionArchived(
+				Boolean(view.session.archivedAt) || view.session.status === 'archived',
+			);
+			return;
+		}
+		let cancelled = false;
+		void javaSessionApi
+			.get(sessionId)
+			.then((s) => {
+				if (!cancelled) {
+					setSessionArchived(Boolean(s.archivedAt) || s.status === 'archived');
+				}
+			})
+			.catch(() => {
+				if (!cancelled) setSessionArchived(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [sessionId, view]);
 
 	useEffect(() => {
 		if (!sessionId) return;
@@ -134,27 +155,16 @@ export function ChatViewport({ agentId, sessionId }: ChatViewportProps) {
 			try {
 				const currentAgentId = agentId ?? agents[0]?.agent.id ?? null;
 				if (!currentAgentId) {
-					toast.error('请先在官方 Console 创建 Agent');
+					toast.error('请先创建专家');
 					creatingSessionRef.current = false;
 					return;
 				}
 				const javaAgent =
 					javaAgents.find((a) => a.id === currentAgentId) ??
 					(await javaAgentApi.get(currentAgentId).catch(() => null));
-				const defaultEnvironmentId = javaAgent?.defaultEnvironmentId ?? null;
-				if (!defaultEnvironmentId) {
-					setPendingCreate({
-						agentId: currentAgentId,
-						content,
-						defaultEnvironmentId,
-					});
-					setEnvPickerOpen(true);
-					creatingSessionRef.current = false;
-					return;
-				}
 				const created = await createJava({
 					agent: currentAgentId,
-					environmentId: defaultEnvironmentId,
+					environmentId: javaAgent?.defaultEnvironmentId || undefined,
 				});
 				pendingSendRef.current = {
 					sessionId: created.session_id,
@@ -169,32 +179,6 @@ export function ChatViewport({ agentId, sessionId }: ChatViewportProps) {
 			}
 		},
 		[agentId, agents, createJava, javaAgents, navigate, sendToSession, sessionId],
-	);
-
-	const finishCreateWithEnv = useCallback(
-		async (environmentId: string) => {
-			if (!pendingCreate) return;
-			creatingSessionRef.current = true;
-			setEnvPickerOpen(false);
-			try {
-				const created = await createJava({
-					agent: pendingCreate.agentId,
-					environmentId,
-				});
-				pendingSendRef.current = {
-					sessionId: created.session_id,
-					content: pendingCreate.content,
-				};
-				const aid = pendingCreate.agentId;
-				setPendingCreate(null);
-				navigate(`/chat/${aid}/${created.session_id}`, { replace: true });
-			} catch (e) {
-				pendingSendRef.current = null;
-				creatingSessionRef.current = false;
-				toast.error(formatApiErrorForAlert(e));
-			}
-		},
-		[createJava, navigate, pendingCreate],
 	);
 
 	useEffect(() => {
@@ -227,7 +211,11 @@ export function ChatViewport({ agentId, sessionId }: ChatViewportProps) {
 								variant="ghost"
 								className="max-w-48 font-medium text-muted-foreground hover:text-foreground"
 							/>
-							<SessionModelPicker sessionId={sessionId} agentId={agentId} />
+							{sessionArchived ? (
+								<p className="text-xs text-amber-700 dark:text-amber-400">
+									已归档（只读回放）。恢复后才能继续发送消息。
+								</p>
+							) : null}
 						</div>
 						<div className="relative flex min-h-0 flex-1 justify-center overflow-hidden">
 							<ChatContent
@@ -241,14 +229,15 @@ export function ChatViewport({ agentId, sessionId }: ChatViewportProps) {
 								reconnectCount={reconnectCount}
 								lastEventType={lastEventType}
 								modelName={modelName}
-								disabled={false}
+								disabled={sessionArchived}
 								onSend={send}
 								onUserConfirm={onUserConfirm}
-								onInterrupt={interrupt}
+								onRetry={sessionArchived ? undefined : retry}
+								onInterrupt={sessionArchived ? undefined : interrupt}
 								agentName={agentName}
 								showWorkspaceChrome={false}
 								skillSuggestions={skillSuggestions}
-								attachmentsLocked={false}
+								attachmentsLocked={sessionArchived}
 								allowedInputTypes={[
 									'image/*',
 									'.pdf',
@@ -270,18 +259,6 @@ export function ChatViewport({ agentId, sessionId }: ChatViewportProps) {
 					</div>
 				</div>
 			</main>
-			<EnvironmentPickerDialog
-				open={envPickerOpen}
-				defaultId={pendingCreate?.defaultEnvironmentId}
-				onCancel={() => {
-					setEnvPickerOpen(false);
-					setPendingCreate(null);
-					creatingSessionRef.current = false;
-				}}
-				onConfirm={(environmentId) => {
-					void finishCreateWithEnv(environmentId);
-				}}
-			/>
 		</>
 	);
 }

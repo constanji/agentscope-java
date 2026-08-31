@@ -74,6 +74,7 @@ describe('flattenOutlineMarkdown', () => {
 
 describe('tick fisheye', () => {
 	it('is longest at the focused turn and tapers away', () => {
+		expect(tickWidthPx(0)).toBe(28);
 		expect(tickWidthPx(0)).toBeGreaterThan(tickWidthPx(1));
 		expect(tickWidthPx(1)).toBeGreaterThan(tickWidthPx(2));
 		expect(tickOpacity(0)).toBeGreaterThan(tickOpacity(2));

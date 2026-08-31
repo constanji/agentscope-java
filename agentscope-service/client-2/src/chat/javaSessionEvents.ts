@@ -1,4 +1,5 @@
 import type { SessionEvent } from '@web/api';
+import { ReplyFinishedReason, ErrorType } from '@agentscope-ai/agentscope/event';
 import {
   AssistantMsg,
   SystemMsg,
@@ -29,6 +30,10 @@ export type TimelineMessage = {
   pending?: boolean;
   closed?: boolean;
   createdAt: number;
+  /** Wall clock when the assistant turn closed (idle / error / interrupt). */
+  finishedAt?: number;
+  /** Populated from session.error so the assistant bubble can render the failure. */
+  error?: string;
 };
 
 export type PendingConfirmation = {
@@ -85,6 +90,7 @@ export type RuntimeEvent =
     }
   | { kind: 'error'; id: string; seq: number; message: string; createdAt: number }
   | { kind: 'interrupted'; id: string; seq: number; createdAt: number }
+  | { kind: 'regenerate'; id: string; seq: number; createdAt: number }
   | { kind: 'unknown'; id: string; seq: number; type: string; createdAt: number };
 
 function payloadText(payload?: Record<string, unknown>): string {
@@ -130,6 +136,9 @@ export function normalizeSessionEvent(event: SessionEvent): RuntimeEvent {
   switch (event.type) {
     case 'user.message':
       return { kind: 'user_message', ...base, text: payloadText(payload) };
+
+    case 'user.regenerate':
+      return { kind: 'regenerate', ...base };
 
     case 'agent.message':
       return { kind: 'agent_message', ...base, text: payloadText(payload) };
@@ -251,12 +260,13 @@ function emptyState(): MessageTimelineState {
   };
 }
 
-function closeOpenAssistant(messages: TimelineMessage[]): void {
+function closeOpenAssistant(messages: TimelineMessage[], finishedAt: number): void {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i];
     if (msg.role === 'assistant' && !msg.closed) {
       msg.pending = false;
       msg.closed = true;
+      msg.finishedAt = Math.max(finishedAt, msg.createdAt);
       return;
     }
   }
@@ -309,15 +319,17 @@ export function projectRuntimeEvents(events: SessionEvent[]): MessageTimelineSta
   const ordered = mergeSessionEventsBySeq(events);
   const state = emptyState();
   const messages = state.messages;
+  let lastEventAt = 0;
 
   for (const raw of ordered) {
     if (raw.seq > state.lastSeq) state.lastSeq = raw.seq;
     state.lastEventType = raw.type;
     const evt = normalizeSessionEvent(raw);
+    lastEventAt = evt.createdAt || lastEventAt;
 
     switch (evt.kind) {
       case 'user_message': {
-        closeOpenAssistant(messages);
+        closeOpenAssistant(messages, evt.createdAt);
         state.pendingConfirmation = null;
         messages.push({
           id: evt.id,
@@ -325,6 +337,14 @@ export function projectRuntimeEvents(events: SessionEvent[]): MessageTimelineSta
           blocks: [{ kind: 'text', id: evt.id, text: evt.text }],
           createdAt: evt.createdAt,
         });
+        break;
+      }
+      case 'regenerate': {
+        // Sibling assistant under the same user bubble — close the previous
+        // revision so the next agent events open a new one.
+        closeOpenAssistant(messages, evt.createdAt);
+        state.pendingConfirmation = null;
+        state.phase = 'streaming';
         break;
       }
       case 'agent_message': {
@@ -397,20 +417,34 @@ export function projectRuntimeEvents(events: SessionEvent[]): MessageTimelineSta
         } else if (evt.status === 'idle' || evt.status === 'terminated') {
           if (state.phase !== 'interrupting') state.phase = 'idle';
           state.pendingConfirmation = null;
-          for (let i = messages.length - 1; i >= 0; i -= 1) {
-            if (messages[i].role === 'assistant' && !messages[i].closed) {
-              messages[i].pending = false;
-              break;
-            }
-          }
+          closeOpenAssistant(messages, evt.createdAt);
         }
         break;
       }
       case 'error': {
-        closeOpenAssistant(messages);
         state.phase = 'idle';
         state.pendingConfirmation = null;
         state.errorMessage = evt.message;
+        let assistant: TimelineMessage | undefined;
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          if (messages[i].role === 'assistant') {
+            assistant = messages[i];
+            break;
+          }
+        }
+        if (!assistant) {
+          assistant = {
+            id: `${evt.id}-turn`,
+            role: 'assistant',
+            blocks: [],
+            createdAt: evt.createdAt,
+          };
+          messages.push(assistant);
+        }
+        assistant.pending = false;
+        assistant.closed = true;
+        assistant.finishedAt = Math.max(evt.createdAt, assistant.createdAt);
+        assistant.error = evt.message;
         messages.push({
           id: evt.id,
           role: 'error',
@@ -426,6 +460,7 @@ export function projectRuntimeEvents(events: SessionEvent[]): MessageTimelineSta
           if (messages[i].role === 'assistant') {
             messages[i].pending = false;
             messages[i].closed = true;
+            messages[i].finishedAt = Math.max(evt.createdAt, messages[i].createdAt);
             break;
           }
         }
@@ -436,6 +471,10 @@ export function projectRuntimeEvents(events: SessionEvent[]): MessageTimelineSta
         console.debug('[javaSessionEvents] unknown event type', evt.type, evt.id);
         break;
     }
+  }
+
+  if (state.phase === 'idle') {
+    closeOpenAssistant(messages, lastEventAt);
   }
 
   return state;
@@ -462,6 +501,7 @@ export function projectToClientMsgs(
   const out: Msg[] = [];
   for (const message of messages) {
     const created_at = new Date(message.createdAt).toISOString();
+    const finished_at = new Date(message.finishedAt ?? message.createdAt).toISOString();
     if (message.role === 'user') {
       const text = message.blocks
         .filter((b): b is Extract<ContentBlock, { kind: 'text' }> => b.kind === 'text')
@@ -505,7 +545,7 @@ export function projectToClientMsgs(
           id: block.id,
           thinking: block.text,
           created_at,
-          finished_at: message.closed ? created_at : null,
+          finished_at: message.closed ? finished_at : null,
         });
       } else if (block.kind === 'text') {
         content.push({
@@ -513,7 +553,7 @@ export function projectToClientMsgs(
           id: block.id,
           text: block.text,
           created_at,
-          finished_at: message.closed ? created_at : null,
+          finished_at: message.closed ? finished_at : null,
         });
       } else if (block.kind === 'tool') {
         let inputObj: Record<string, unknown> = {};
@@ -540,9 +580,12 @@ export function projectToClientMsgs(
           finished_at: block.state === 'finished' ? created_at : null,
         });
         if (block.result != null) {
+          // Must share the tool_call id so ASMessageBubble.groupToolCalls can
+          // pair them. A suffixed id becomes an orphan group ("调用 1 次工具")
+          // stacked on top of the still-running call.
           content.push({
             type: 'tool_result',
-            id: `${block.id}-result`,
+            id: block.id,
             name: block.toolName,
             output: block.result,
             state: 'success',
@@ -559,10 +602,45 @@ export function projectToClientMsgs(
       content,
       created_at,
     });
-    if (message.closed && !message.pending) {
-      msg.finished_at = created_at;
+    if (message.error) {
+      msg.finished_at = finished_at;
+      msg.finished_reason = ReplyFinishedReason.ERROR;
+      msg.error = { type: ErrorType.UNKNOWN, message: message.error };
+    } else if (message.closed && !message.pending) {
+      msg.finished_at = finished_at;
+      msg.finished_reason = ReplyFinishedReason.COMPLETED;
     }
     out.push(msg);
   }
+  stampTurnMetadata(out);
   return out;
+}
+
+/** Infer turn_id / revision_index so regenerate siblings group without backend stamps. */
+function stampTurnMetadata(msgs: Msg[]): void {
+  let lastUserId: string | null = null;
+  let revision = 0;
+  for (const msg of msgs) {
+    if (msg.role === 'user') {
+      lastUserId = msg.id;
+      revision = 0;
+      continue;
+    }
+    if (msg.role !== 'assistant' || !lastUserId) continue;
+    revision += 1;
+    const existingTurn = msg.metadata?.turn_id;
+    const turnId = typeof existingTurn === 'string' && existingTurn ? existingTurn : lastUserId;
+    const existingRev = msg.metadata?.revision_index;
+    const revisionIndex =
+      typeof existingRev === 'number' && Number.isFinite(existingRev)
+        ? existingRev
+        : typeof existingRev === 'string' && /^\d+$/.test(existingRev)
+          ? Number(existingRev)
+          : revision;
+    msg.metadata = {
+      ...(msg.metadata ?? {}),
+      turn_id: turnId,
+      revision_index: revisionIndex,
+    };
+  }
 }
