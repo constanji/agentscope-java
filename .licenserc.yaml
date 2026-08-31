@@ -102,6 +102,10 @@ header:
     - 'agentscope-service/frontend/**/*.css'
     - 'agentscope-service/frontend/**/*.html'
     - 'agentscope-service/frontend/vite.config.ts'
+    # Product UI apps (Vite/React). Same treatment as frontend/ — large third-party
+    # UI surface; keep license checks on Java/Go service code instead.
+    - 'agentscope-service/client-2/**'
+    - 'agentscope-service/workbench/**'
   comment: on-failure
 
   license-location-threshold: 130

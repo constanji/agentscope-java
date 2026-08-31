@@ -5,6 +5,12 @@ on:
     branches:
       - main
 
+# Required for peaceiris/actions-gh-pages with GITHUB_TOKEN (default token is read-only).
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
@@ -52,3 +58,4 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: docs/_build/html
           cname: java.agentscope.io
+          force_orphan: true
