@@ -207,6 +207,19 @@ CREATE TABLE IF NOT EXISTS channels (
 
 CREATE INDEX IF NOT EXISTS idx_channels_owner ON channels (owner_id);
 
+CREATE TABLE IF NOT EXISTS agent_shares (
+    row_id         BIGSERIAL PRIMARY KEY,
+    owner_id       TEXT NOT NULL,
+    agent_id       TEXT NOT NULL,
+    grantee_type   TEXT NOT NULL,
+    grantee_id     TEXT NOT NULL DEFAULT '',
+    tier           TEXT NOT NULL,
+    created_at     BIGINT NOT NULL,
+    UNIQUE (owner_id, agent_id, grantee_type, grantee_id)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_shares_grantee ON agent_shares (grantee_type, grantee_id);
+CREATE INDEX IF NOT EXISTS idx_agent_shares_agent ON agent_shares (owner_id, agent_id);
+
 CREATE TABLE IF NOT EXISTS agent_bindings (
     row_id         BIGSERIAL PRIMARY KEY,
     owner_id       TEXT NOT NULL,
@@ -294,6 +307,9 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS model_binding_json TEXT;
 
 -- Marketplace category label (e.g. 通用 / 合同审核); empty means unset.
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS category TEXT;
+
+-- Manually pinned model ids for an endpoint (BeCause-style default list).
+ALTER TABLE vault_credentials ADD COLUMN IF NOT EXISTS models_json TEXT;
 
 -- Role marker for implicit vaults the credential facade creates on demand.
 -- The partial unique index keeps getOrCreateDefaultVault at one live vault per
