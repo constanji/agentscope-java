@@ -128,6 +128,7 @@ func (s *Server) internalResolveSession(c *gin.Context) {
 			}
 		}
 	}
+	snap = s.ensureSnapshotModelBinding(c.Request.Context(), agentOwner, sess.AgentID, snap)
 
 	env, _ := s.loadEnv(c.Request.Context(), sess.EnvironmentID)
 	vaultIDs := parseStringSlice(deref(sess.VaultIDsJSON))
@@ -232,7 +233,7 @@ func (s *Server) resolveDefaultEnvironmentID(ctx context.Context, ownerID, agent
 		 ORDER BY created_at ASC LIMIT 1`,
 		ownerID).Scan(&envID)
 	if err != nil {
-		return "", fmt.Errorf("no environment available for owner %s (create an environment or set agent.defaultEnvironmentId)", ownerID)
+		return s.ensureLocalEnvironment(ctx, ownerID)
 	}
 	return envID, nil
 }

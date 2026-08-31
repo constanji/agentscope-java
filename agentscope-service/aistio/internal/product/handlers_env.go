@@ -17,12 +17,14 @@ package product
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
 
 func (s *Server) registerEnvironments(r gin.IRouter) {
 	r.GET("/api/environments", s.listEnvironments)
+	r.GET("/api/environments/default", s.getOrCreateDefaultEnvironment)
 	r.POST("/api/environments", s.createEnvironment)
 	r.GET("/api/environments/:id", s.getEnvironment)
 	r.PATCH("/api/environments/:id", s.updateEnvironment)
@@ -108,6 +110,49 @@ func (s *Server) listEnvironments(c *gin.Context) {
 		list = append(list, e.toJSON())
 	}
 	c.JSON(http.StatusOK, list)
+}
+
+const defaultLocalEnvironmentName = "Local"
+
+// ensureLocalEnvironment returns the owner's first active environment, creating
+// a type=local one when the account has none. Fork / first-run consoles should
+// not require a trip to the Environment hub before chatting.
+func (s *Server) ensureLocalEnvironment(ctx context.Context, owner string) (string, error) {
+	var id string
+	err := s.db.Pool.QueryRow(ctx,
+		`SELECT environment_id FROM environments
+		 WHERE owner_id=$1 AND archived_at IS NULL
+		 ORDER BY CASE WHEN type='local' THEN 0 ELSE 1 END, created_at ASC
+		 LIMIT 1`, owner).Scan(&id)
+	if err == nil && strings.TrimSpace(id) != "" {
+		return id, nil
+	}
+	id = shortID("env_")
+	now := nowMillis()
+	plainKey := shortID("ek_")
+	_, err = s.db.Pool.Exec(ctx,
+		`INSERT INTO environments (environment_id, owner_id, name, type, config_json, api_key_hash, created_at, updated_at)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$7)`,
+		id, owner, defaultLocalEnvironmentName, "local", "{}", sha256Hex(plainKey), now)
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *Server) getOrCreateDefaultEnvironment(c *gin.Context) {
+	owner := currentUserID(c)
+	id, err := s.ensureLocalEnvironment(c.Request.Context(), owner)
+	if err != nil {
+		writeTextErr(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	e, err := s.loadEnv(c.Request.Context(), id)
+	if err != nil {
+		writeErr(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, e.toJSON())
 }
 
 func (s *Server) createEnvironment(c *gin.Context) {

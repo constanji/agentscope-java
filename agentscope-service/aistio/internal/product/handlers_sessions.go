@@ -28,9 +28,10 @@ import (
 )
 
 var (
-	errNotFound   = errors.New("not found")
-	errConflict   = errors.New("conflict")
-	errBadRequest = errors.New("bad request")
+	errNotFound       = errors.New("not found")
+	errConflict       = errors.New("conflict")
+	errBadRequest     = errors.New("bad request")
+	errForbiddenMount = errors.New("mount not owned by caller")
 )
 
 func (s *Server) registerSessions(r gin.IRouter) {
@@ -122,6 +123,68 @@ func (r sessionRow) toJSON() gin.H {
 	}
 }
 
+// sessionJSON enriches the DTO with a scrubbed effectiveModel for chat chrome
+// (safe for RUN viewers who cannot fetch agent version snapshots).
+func (s *Server) sessionJSON(ctx context.Context, r sessionRow) gin.H {
+	out := r.toJSON()
+	out["effectiveModel"] = s.resolveEffectiveModel(ctx, r)
+	return out
+}
+
+func (s *Server) resolveEffectiveModel(ctx context.Context, r sessionRow) string {
+	if raw := parseJSONRaw(deref(r.AgentOverridesJSON)); raw != nil {
+		if m, ok := raw.(map[string]any); ok {
+			if mb, ok := m["modelBinding"].(map[string]any); ok {
+				if model := strings.TrimSpace(stringField(mb, "model")); model != "" {
+					return model
+				}
+			}
+			if model := strings.TrimSpace(stringField(m, "model")); model != "" {
+				return model
+			}
+		}
+	}
+	agentOwner := r.OwnerID
+	if r.AgentOwnerID != nil && *r.AgentOwnerID != "" {
+		agentOwner = *r.AgentOwnerID
+	}
+	ver := 0
+	if r.AgentVersion != nil {
+		ver = *r.AgentVersion
+	}
+	if ver > 0 {
+		var snap string
+		err := s.db.Pool.QueryRow(ctx,
+			`SELECT snapshot_json FROM agent_versions WHERE owner_id=$1 AND agent_id=$2 AND version=$3`,
+			agentOwner, r.AgentID, ver).Scan(&snap)
+		if err == nil {
+			if parsed := parseJSONRaw(snap); parsed != nil {
+				if m, ok := parsed.(map[string]any); ok {
+					if mb, ok := m["modelBinding"].(map[string]any); ok {
+						if model := strings.TrimSpace(stringField(mb, "model")); model != "" {
+							return model
+						}
+					}
+					if model := strings.TrimSpace(stringField(m, "model")); model != "" {
+						return model
+					}
+				}
+			}
+		}
+	}
+	if a, err := s.loadAgent(ctx, agentOwner, r.AgentID); err == nil {
+		if binding := parseJSONRaw(deref(a.ModelBindingJSON)); binding != nil {
+			if m, ok := binding.(map[string]any); ok {
+				if model := strings.TrimSpace(stringField(m, "model")); model != "" {
+					return model
+				}
+			}
+		}
+		return strings.TrimSpace(deref(a.Model))
+	}
+	return ""
+}
+
 func nullStrPtr(p *string) any {
 	if p == nil || *p == "" {
 		return nil
@@ -190,15 +253,31 @@ func (s *Server) createSession(c *gin.Context) {
 		return
 	}
 	owner := currentUserID(c)
-	a, err := s.loadAgent(c.Request.Context(), owner, agentID)
-	if err != nil {
+	a, tier, err := s.resolveAgentAccess(c.Request.Context(), owner, agentID)
+	if err != nil || !shareAllowsRun(tier) {
 		writeTextErr(c, http.StatusBadRequest, "agent not found")
 		return
 	}
 	ver := a.HeadVersion
+	refTypeOut := refType
 	if pinnedVer != nil {
+		if a.OwnerID != owner {
+			// Shared runners always pin the head at create time; no historical versions.
+			writeTextErr(c, http.StatusBadRequest, "shared agents may only run the current head version")
+			return
+		}
+		var exists int
+		err := s.db.Pool.QueryRow(c.Request.Context(),
+			`SELECT 1 FROM agent_versions WHERE owner_id=$1 AND agent_id=$2 AND version=$3`,
+			a.OwnerID, agentID, *pinnedVer).Scan(&exists)
+		if err != nil {
+			writeTextErr(c, http.StatusBadRequest, "agent version not found")
+			return
+		}
 		ver = *pinnedVer
-		refType = "version"
+		refTypeOut = "version"
+	} else {
+		refTypeOut = "latest"
 	}
 	var memIDs, vaultIDs []string
 	memProvided := req.MemoryStoreIDs != nil
@@ -209,18 +288,43 @@ func (s *Server) createSession(c *gin.Context) {
 	if vaultProvided {
 		vaultIDs = *req.VaultIDs
 	}
-	envID, memIDs, vaultIDs := mergeSessionMounts(a, req.EnvironmentID, memIDs, vaultIDs, memProvided, vaultProvided)
+	envID := strings.TrimSpace(req.EnvironmentID)
+	if a.OwnerID != owner {
+		// Shared agents must not inherit the owner's Environment / Vault / Memory mounts.
+		if !memProvided {
+			memIDs = []string{}
+		}
+		if !vaultProvided {
+			vaultIDs = []string{}
+		}
+	} else {
+		envID, memIDs, vaultIDs = mergeSessionMounts(a, envID, memIDs, vaultIDs, memProvided, vaultProvided)
+	}
 	if envID == "" {
-		writeTextErr(c, http.StatusBadRequest, "environmentId required (set on session or agent.defaultEnvironmentId)")
+		ensured, eerr := s.ensureLocalEnvironment(c.Request.Context(), owner)
+		if eerr != nil {
+			writeTextErr(c, http.StatusInternalServerError, eerr.Error())
+			return
+		}
+		envID = ensured
+	}
+	if a.OwnerID == owner && strings.TrimSpace(deref(a.DefaultEnvironmentID)) == "" {
+		_, _ = s.db.Pool.Exec(c.Request.Context(),
+			`UPDATE agents SET default_environment_id=$1, updated_at=$2
+			 WHERE owner_id=$3 AND agent_id=$4 AND default_environment_id IS NULL`,
+			envID, nowMillis(), owner, agentID)
+	}
+	if err := s.assertSessionMountsOwned(c.Request.Context(), owner, envID, vaultIDs, memIDs); err != nil {
+		writeTextErr(c, http.StatusBadRequest, "environmentId/vaultIds/memoryStoreIds must belong to the current user")
 		return
 	}
-	sess, err := s.insertSession(c.Request.Context(), owner, agentID, owner, ver, refType,
+	sess, err := s.insertSession(c.Request.Context(), owner, agentID, a.OwnerID, ver, refTypeOut,
 		envID, req.ExternalKey, memIDs, vaultIDs, req.AgentOverrides, req.Resources)
 	if err != nil {
 		writeTextErr(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, sess.toJSON())
+	c.JSON(http.StatusOK, s.sessionJSON(c.Request.Context(), sess))
 }
 
 func (s *Server) insertSession(ctx context.Context, owner, agentID, agentOwner string, ver int, refType,
@@ -323,7 +427,7 @@ func (s *Server) getSession(c *gin.Context) {
 		writeErr(c, http.StatusNotFound, "session not found")
 		return
 	}
-	c.JSON(http.StatusOK, r.toJSON())
+	c.JSON(http.StatusOK, s.sessionJSON(c.Request.Context(), r))
 }
 
 func (s *Server) updateSession(c *gin.Context) {
@@ -332,7 +436,7 @@ func (s *Server) updateSession(c *gin.Context) {
 	if err != nil {
 		return
 	}
-	c.JSON(http.StatusOK, out.toJSON())
+	c.JSON(http.StatusOK, s.sessionJSON(c.Request.Context(), out))
 }
 
 // applySessionUpdate merges optional agentOverrides and/or mount bindings into
@@ -388,6 +492,12 @@ func (s *Server) applySessionUpdate(c *gin.Context, sessionID, owner string, req
 		vaultIDs = *req.VaultIDs
 		if vaultIDs == nil {
 			vaultIDs = []string{}
+		}
+	}
+	if hasMounts {
+		if err := s.assertSessionMountsOwned(c.Request.Context(), sess.OwnerID, envID, vaultIDs, memIDs); err != nil {
+			writeErr(c, http.StatusBadRequest, "environmentId/vaultIds/memoryStoreIds must belong to the session owner")
+			return sessionRow{}, errBadRequest
 		}
 	}
 
@@ -458,14 +568,14 @@ func (s *Server) archiveSession(c *gin.Context) {
 		return
 	}
 	r, _ := s.loadSession(c.Request.Context(), c.Param("id"))
-	c.JSON(http.StatusOK, r.toJSON())
+	c.JSON(http.StatusOK, s.sessionJSON(c.Request.Context(), r))
 }
 
 func (s *Server) restoreSession(c *gin.Context) {
 	owner := currentUserID(c)
 	now := nowMillis()
 	tag, err := s.db.Pool.Exec(c.Request.Context(),
-		`UPDATE sessions SET archived_at=NULL, updated_at=$1, status='active'
+		`UPDATE sessions SET archived_at=NULL, updated_at=$1, status='idle'
 		 WHERE session_id=$2 AND owner_id=$3 AND archived_at IS NOT NULL`,
 		now, c.Param("id"), owner)
 	if err != nil {
@@ -477,7 +587,7 @@ func (s *Server) restoreSession(c *gin.Context) {
 		return
 	}
 	r, _ := s.loadSession(c.Request.Context(), c.Param("id"))
-	c.JSON(http.StatusOK, r.toJSON())
+	c.JSON(http.StatusOK, s.sessionJSON(c.Request.Context(), r))
 }
 
 func (s *Server) deleteSession(c *gin.Context) {
